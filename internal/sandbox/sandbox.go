@@ -1,0 +1,286 @@
+// Package sandbox runs every fred tool call inside a freshly spawned,
+// Landlock-sandboxed child process.
+//
+// The TUI (parent) stays unrestricted. Each child is the same fred binary
+// invoked with the hidden subcommand "fred __sandbox-run"; it applies
+// Landlock to itself (all threads) before acting, so every tool call
+// literally passes a Landlock entry point and the parent is never
+// constrained.
+//
+// Enforcement is fail-closed: if Landlock is unavailable or the policy
+// cannot be honored, the child refuses to run (unless the explicit
+// "insecure" opt-in is set). File tools are additionally contained by
+// os.Root, which rejects absolute paths, ".." traversal and symlink
+// escape at the syscall level.
+package sandbox
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+
+	"github.com/UNO-SOFT/fred/internal/config"
+)
+
+// sandboxErrMarker prefixes every sandbox-level error message the child
+// writes to stderr. The parent uses it (together with the exit code) to
+// tell a sandbox failure apart from the normal non-zero exit of a command.
+const sandboxErrMarker = "FRED_SANDBOX_ERR:"
+
+// Policy is a Landlock access policy for one tool call.
+type Policy struct {
+	RODirs []string `json:"ro_dirs"` // read + execute + read_dir directories
+	RWDirs []string `json:"rw_dirs"` // read + write directories
+	TCP    []int    `json:"tcp"`     // TCP ports the child may connect() to
+}
+
+// Action is what the sandboxed child does.
+type Action struct {
+	Kind string `json:"kind"` // "file" or "exec"
+	File FileOp `json:"file,omitempty"`
+	Exec ExecOp `json:"exec,omitempty"`
+}
+
+// FileOp is a rooted file operation performed via os.Root in the child.
+// Path must be relative to Root (no leading "/", no "..").
+type FileOp struct {
+	Op      string `json:"op"` // read | write | edit | list | grep | glob
+	Root    string `json:"root"`
+	Path    string `json:"path,omitempty"`
+	Data    string `json:"data,omitempty"` // write: new content (carried via stdin)
+	Old     string `json:"old,omitempty"`  // edit: old string
+	New     string `json:"new,omitempty"`  // edit: replacement
+	ReplAll bool   `json:"replace_all,omitempty"`
+	Pattern string `json:"pattern,omitempty"` // grep: line regex, glob: glob pattern
+	Max     int    `json:"max,omitempty"`     // cap on result entries / output bytes
+}
+
+// ExecOp is a command execution inside the sandbox.
+type ExecOp struct {
+	Command string   `json:"command"`
+	Args    []string `json:"args,omitempty"`
+	Dir     string   `json:"dir,omitempty"`
+	Env     []string `json:"env,omitempty"` // "KEY=VALUE" overrides for the command
+}
+
+// spec is the JSON passed to the child via the FRED_SANDBOX_SPEC env var.
+type spec struct {
+	Policy   Policy `json:"policy"`
+	Action   Action `json:"action"`
+	Insecure bool   `json:"insecure"`
+}
+
+// Result is the outcome of a sandboxed tool call.
+type Result struct {
+	Output   string // file-op result, or exec stdout
+	Stderr   string // exec stderr
+	ExitCode int    // exec: the command's exit code; file-op: 0 on success
+	Err      error  // non-nil only for a sandbox-level failure
+}
+
+// Runner executes Actions in fresh sandboxed children.
+type Runner struct {
+	self     string
+	insecure bool
+	res      *config.Resolved
+}
+
+// New returns a Runner that uses the running fred binary as its child.
+func New(res *config.Resolved, insecure bool) (*Runner, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("sandbox: cannot locate fred binary: %v", err)
+	}
+	return &Runner{self: self, insecure: insecure, res: res}, nil
+}
+
+// NewWithBinary returns a Runner that uses the given binary as its child.
+// It exists for tests, which need the real fred binary rather than the
+// test binary.
+func NewWithBinary(res *config.Resolved, insecure bool, self string) *Runner {
+	return &Runner{self: self, insecure: insecure, res: res}
+}
+
+// Insecure reports whether Landlock enforcement is disabled.
+func (r *Runner) Insecure() bool { return r.insecure }
+
+// specJSON serializes a spec for the child.
+func (r *Runner) specJSON(pol Policy, act Action) (string, error) {
+	b, err := json.Marshal(spec{Policy: pol, Action: act, Insecure: r.insecure})
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// newCmd builds the child command with the spec in the environment.
+func (r *Runner) newCmd(specStr string) *exec.Cmd {
+	cmd := exec.Command(r.self, "__sandbox-run")
+	cmd.Env = append(os.Environ(), "FRED_SANDBOX_SPEC="+specStr)
+	return cmd
+}
+
+// Execute runs a file or exec Action in a fresh sandboxed child and returns
+// the result. For exec, the command's exit code is reported in
+// Result.ExitCode and is NOT an error: the agent sees it as data. A
+// sandbox-level failure (Landlock could not be applied, the command could
+// not be started, a file op failed) is reported in Result.Err.
+func (r *Runner) Execute(ctx context.Context, pol Policy, act Action) (Result, error) {
+	specStr, err := r.specJSON(pol, act)
+	if err != nil {
+		return Result{}, err
+	}
+	cmd := r.newCmd(specStr)
+
+	if act.Kind == "file" && act.File.Op == "write" {
+		cmd.Stdin = strings.NewReader(act.File.Data)
+	}
+	if act.Kind == "exec" && act.Exec.Dir != "" {
+		cmd.Dir = act.Exec.Dir
+	}
+
+	var out, errb bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errb
+
+	runErr := cmd.Run() // blocks until the child exits
+
+	res := Result{
+		Output: out.String(),
+		Stderr: errb.String(),
+	}
+	if act.Kind == "exec" {
+		if exitErr, ok := runErr.(*exec.ExitError); ok {
+			res.ExitCode = exitErr.ExitCode()
+			if strings.Contains(res.Stderr, sandboxErrMarker) {
+				// The child itself failed before (or instead of) execing.
+				res.Err = fmt.Errorf("sandbox: %s", strings.TrimSpace(res.Stderr))
+				return res, res.Err
+			}
+			return res, nil // the command ran; its exit code is data
+		}
+		if runErr != nil {
+			res.Err = fmt.Errorf("sandbox: cannot start child: %v", runErr)
+			return res, res.Err
+		}
+		return res, nil
+	}
+
+	// file-op: the child exits 0 on success, non-zero on failure.
+	if runErr != nil {
+		code := 1
+		if exitErr, ok := runErr.(*exec.ExitError); ok {
+			code = exitErr.ExitCode()
+		}
+		msg := strings.TrimSpace(res.Stderr)
+		if msg == "" {
+			msg = strings.TrimSpace(res.Output)
+		}
+		if msg == "" {
+			msg = fmt.Sprintf("child exited with code %d", code)
+		}
+		res.Err = fmt.Errorf("%s", msg)
+		return res, res.Err
+	}
+	return res, nil
+}
+
+// LiveProcess is a long-running sandboxed child (an MCP server) plus the
+// parent-side pipe ends the caller drives.
+//
+// After Start, the child-side pipe ends (cmd.Stdin/cmd.Stdout/cmd.Stderr)
+// are closed in the parent, so callers must use these returned ends, not
+// the Cmd's fields.
+type LiveProcess struct {
+	Process *os.Process
+	Stdin   io.WriteCloser // parent's write end of the child's stdin
+	Stdout  io.ReadCloser  // parent's read end of the child's stdout
+	Stderr  io.ReadCloser  // parent's read end of the child's stderr
+	cmd     *exec.Cmd
+}
+
+// Wait reaps the child and closes the parent-side pipe ends.
+func (p *LiveProcess) Wait() error { return p.cmd.Wait() }
+
+// Spawn starts a long-running sandboxed child (for MCP servers) with pipes
+// the caller can drive. The child applies the policy and execs the server;
+// if the policy cannot be applied, the child exits non-zero with a
+// sandboxErrMarker message on stderr, which the caller will observe as an
+// early EOF on stdout plus that stderr content. The caller owns the returned
+// LiveProcess and must Wait on it.
+func (r *Runner) Spawn(ctx context.Context, pol Policy, act Action) (*LiveProcess, error) {
+	specStr, err := r.specJSON(pol, act)
+	if err != nil {
+		return nil, err
+	}
+	cmd := r.newCmd(specStr)
+	if act.Exec.Dir != "" {
+		cmd.Dir = act.Exec.Dir
+	}
+	// Keep the parent-side ends; the child-side ends (cmd.Stdin etc.) are
+	// closed in the parent after Start and must not be used.
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("sandbox: stdin pipe: %v", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("sandbox: stdout pipe: %v", err)
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, fmt.Errorf("sandbox: stderr pipe: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("sandbox: start mcp child: %v", err)
+	}
+	return &LiveProcess{Process: cmd.Process, Stdin: stdin, Stdout: stdout, Stderr: stderr, cmd: cmd}, nil
+}
+
+// --- Policy builders -------------------------------------------------------
+
+// FilePolicy is the policy for a file tool (read/write/edit/list/grep/glob)
+// anchored at the working directory. The os.Root containment is the primary
+// boundary for file tools; these Landlock grants only cover what the child
+// runtime may need.
+func (r *Runner) FilePolicy(write bool) Policy {
+	if write {
+		return Policy{
+			RODirs: append([]string{}, r.res.RuntimeRead...),
+			RWDirs: append([]string{}, r.res.WriteRoots...),
+		}
+	}
+	ro := append([]string{}, r.res.RuntimeRead...)
+	ro = append(ro, r.res.ReadRoots...)
+	ro = append(ro, r.res.Cwd)
+	return Policy{RODirs: ro}
+}
+
+// BashPolicy is the policy for the bash tool: exec roots (exec+read), read
+// roots, and write roots. No network. The write surface is the write roots
+// (the project) only; /tmp is deliberately NOT writable by default, so a
+// command cannot plant files outside the project. Widen it via
+// sandbox.write_roots if a tool genuinely needs it.
+func (r *Runner) BashPolicy() Policy {
+	ro := append([]string{}, r.res.RuntimeRead...)
+	ro = append(ro, r.res.ReadRoots...)
+	ro = append(ro, r.res.ExecRoots...)
+	rw := append([]string{}, r.res.WriteRoots...)
+	return Policy{RODirs: ro, RWDirs: rw}
+}
+
+// MCPPolicy is the policy for an MCP server: exec + read roots, the server's
+// own read/write roots, and its allowed TCP ports.
+func (r *Runner) MCPPolicy(read, write []string, tcp []int) Policy {
+	ro := append([]string{}, r.res.RuntimeRead...)
+	ro = append(ro, r.res.ExecRoots...)
+	ro = append(ro, r.res.ReadRoots...)
+	ro = append(ro, read...)
+	rw := append([]string{}, write...)
+	return Policy{RODirs: ro, RWDirs: rw, TCP: tcp}
+}

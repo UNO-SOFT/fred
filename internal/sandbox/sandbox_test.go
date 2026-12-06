@@ -1,0 +1,428 @@
+package sandbox
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/UNO-SOFT/fred/internal/config"
+)
+
+// childBinary is the test helper binary (the "__sandbox-run" side), built
+// once in TestMain.
+var childBinary string
+
+func TestMain(m *testing.M) {
+	tmp, err := os.MkdirTemp("", "fred-sandbox-test")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	defer os.RemoveAll(tmp)
+	childBinary = filepath.Join(tmp, "child")
+
+	// The test runs from internal/sandbox; the repo root is two up.
+	root := filepath.Join("..", "..")
+	build := exec.Command("go", "build", "-o", childBinary,
+		"github.com/UNO-SOFT/fred/internal/sandbox/testdata/childmain")
+	build.Dir = root
+	out, err := build.CombinedOutput()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "sandbox test: cannot build child helper: %v\n%s\n", err, out)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
+// newTestRunner builds a Runner over the given working directory using the
+// default (unpinned) configuration.
+func newTestRunner(t *testing.T, cwd string, insecure bool) *Runner {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // hermetic: no user config
+	res, err := config.Load("", cwd)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	return NewWithBinary(res, insecure, childBinary)
+}
+
+func mustWriteFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestFileRead checks the happy path of a sandboxed rooted read.
+func TestFileRead(t *testing.T) {
+	cwd := t.TempDir()
+	mustWriteFile(t, filepath.Join(cwd, "hello.txt"), "hello world\n")
+	r := newTestRunner(t, cwd, false)
+
+	res, err := r.Execute(context.Background(), r.FilePolicy(false), Action{
+		Kind: "file",
+		File: FileOp{Op: "read", Root: cwd, Path: "hello.txt"},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v (stderr: %s)", err, res.Stderr)
+	}
+	if res.Output != "hello world\n" {
+		t.Errorf("output = %q, want %q", res.Output, "hello world\n")
+	}
+}
+
+// TestFileReadRejectsEscape checks that os.Root containment denies absolute
+// paths, ".." traversal and symlink escape even though Landlock grants the
+// cwd.
+func TestFileReadRejectsEscape(t *testing.T) {
+	cwd := t.TempDir()
+	sib := t.TempDir()
+	mustWriteFile(t, filepath.Join(cwd, "in.txt"), "in\n")
+	mustWriteFile(t, filepath.Join(sib, "secret.txt"), "secret\n")
+	link := filepath.Join(cwd, "escape-link")
+	if err := os.Symlink(filepath.Join(sib, "secret.txt"), link); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	r := newTestRunner(t, cwd, false)
+
+	cases := []string{"../secret.txt", sib + "/secret.txt", "/etc/hostname", "escape-link"}
+	for _, p := range cases {
+		res, err := r.Execute(context.Background(), r.FilePolicy(false), Action{
+			Kind: "file",
+			File: FileOp{Op: "read", Root: cwd, Path: p},
+		})
+		if err == nil {
+			t.Errorf("path %q: expected error, got output %q", p, res.Output)
+		}
+	}
+}
+
+// TestFileWriteAndEdit checks write (with parent-dir creation) and both edit
+// modes.
+func TestFileWriteAndEdit(t *testing.T) {
+	cwd := t.TempDir()
+	r := newTestRunner(t, cwd, false)
+
+	// write
+	res, err := r.Execute(context.Background(), r.FilePolicy(true), Action{
+		Kind: "file",
+		File: FileOp{Op: "write", Root: cwd, Path: "sub/new.txt", Data: "one\n"},
+	})
+	if err != nil {
+		t.Fatalf("write: %v (stderr: %s)", err, res.Stderr)
+	}
+	if got, _ := os.ReadFile(filepath.Join(cwd, "sub", "new.txt")); string(got) != "one\n" {
+		t.Errorf("file content = %q", got)
+	}
+
+	// edit: unique replacement
+	mustWriteFile(t, filepath.Join(cwd, "e.txt"), "alpha beta gamma\n")
+	res, err = r.Execute(context.Background(), r.FilePolicy(true), Action{
+		Kind: "file",
+		File: FileOp{Op: "edit", Root: cwd, Path: "e.txt", Old: "beta", New: "BETA"},
+	})
+	if err != nil {
+		t.Fatalf("edit: %v (stderr: %s)", err, res.Stderr)
+	}
+	if got, _ := os.ReadFile(filepath.Join(cwd, "e.txt")); string(got) != "alpha BETA gamma\n" {
+		t.Errorf("after edit = %q", got)
+	}
+
+	// edit: non-unique without replace_all must fail
+	mustWriteFile(t, filepath.Join(cwd, "u.txt"), "x y x\n")
+	if _, err := r.Execute(context.Background(), r.FilePolicy(true), Action{
+		Kind: "file",
+		File: FileOp{Op: "edit", Root: cwd, Path: "u.txt", Old: "x", New: "z"},
+	}); err == nil {
+		t.Error("non-unique edit: expected error")
+	}
+
+	// edit: replace_all succeeds
+	if _, err := r.Execute(context.Background(), r.FilePolicy(true), Action{
+		Kind: "file",
+		File: FileOp{Op: "edit", Root: cwd, Path: "u.txt", Old: "x", New: "z", ReplAll: true},
+	}); err != nil {
+		t.Errorf("replace_all edit: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(cwd, "u.txt")); string(got) != "z y z\n" {
+		t.Errorf("after replace_all = %q", got)
+	}
+
+	// edit: missing old string must fail
+	if _, err := r.Execute(context.Background(), r.FilePolicy(true), Action{
+		Kind: "file",
+		File: FileOp{Op: "edit", Root: cwd, Path: "u.txt", Old: "nope", New: "z"},
+	}); err == nil {
+		t.Error("missing old_string: expected error")
+	}
+}
+
+// TestFileListGrepGlob exercises the directory-walking ops.
+func TestFileListGrepGlob(t *testing.T) {
+	cwd := t.TempDir()
+	mustWriteFile(t, filepath.Join(cwd, "a.go"), "package main\nfunc hello() {}\n")
+	mustWriteFile(t, filepath.Join(cwd, "b.txt"), "hello there\n")
+	mustWriteFile(t, filepath.Join(cwd, "sub", "c.go"), "package x\nhello world\n")
+	r := newTestRunner(t, cwd, false)
+
+	// list
+	res, err := r.Execute(context.Background(), r.FilePolicy(false), Action{
+		Kind: "file", File: FileOp{Op: "list", Root: cwd, Path: "."},
+	})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if !strings.Contains(res.Output, "a.go") || !strings.Contains(res.Output, "dir/ sub") {
+		t.Errorf("list output = %q", res.Output)
+	}
+
+	// grep (recursive, line numbers)
+	res, err = r.Execute(context.Background(), r.FilePolicy(false), Action{
+		Kind: "file", File: FileOp{Op: "grep", Root: cwd, Path: ".", Pattern: "hello"},
+	})
+	if err != nil {
+		t.Fatalf("grep: %v", err)
+	}
+	if !strings.Contains(res.Output, "a.go:2:func hello") || !strings.Contains(res.Output, "sub/c.go:2:hello world") {
+		t.Errorf("grep output = %q", res.Output)
+	}
+
+	// glob (name-only pattern matches at any depth)
+	res, err = r.Execute(context.Background(), r.FilePolicy(false), Action{
+		Kind: "file", File: FileOp{Op: "glob", Root: cwd, Path: ".", Pattern: "*.go"},
+	})
+	if err != nil {
+		t.Fatalf("glob: %v", err)
+	}
+	if !strings.Contains(res.Output, "a.go") || !strings.Contains(res.Output, "sub/c.go") {
+		t.Errorf("glob output = %q", res.Output)
+	}
+}
+
+// TestExecAllowed checks a normal command inside the policy.
+func TestExecAllowed(t *testing.T) {
+	cwd := t.TempDir()
+	mustWriteFile(t, filepath.Join(cwd, "hello.txt"), "hello exec\n")
+	r := newTestRunner(t, cwd, false)
+
+	res, err := r.Execute(context.Background(), r.BashPolicy(), Action{
+		Kind: "exec",
+		Exec: ExecOp{Command: "cat", Args: []string{"hello.txt"}, Dir: cwd},
+	})
+	if err != nil {
+		t.Fatalf("exec cat: %v (stderr: %s)", err, res.Stderr)
+	}
+	if res.Output != "hello exec\n" {
+		t.Errorf("output = %q", res.Output)
+	}
+	if res.ExitCode != 0 {
+		t.Errorf("exit = %d", res.ExitCode)
+	}
+}
+
+// TestExecExitCodeIsData checks that a non-zero command exit is reported as
+// data (ExitCode), not as a sandbox error.
+func TestExecExitCodeIsData(t *testing.T) {
+	cwd := t.TempDir()
+	r := newTestRunner(t, cwd, false)
+
+	res, err := r.Execute(context.Background(), r.BashPolicy(), Action{
+		Kind: "exec",
+		Exec: ExecOp{Command: "sh", Args: []string{"-c", "echo boom; exit 7"}, Dir: cwd},
+	})
+	if err != nil {
+		t.Fatalf("expected no sandbox error, got %v", err)
+	}
+	if res.ExitCode != 7 {
+		t.Errorf("exit = %d, want 7", res.ExitCode)
+	}
+	if res.Output != "boom\n" {
+		t.Errorf("output = %q", res.Output)
+	}
+}
+
+// TestExecReadDeniedOutside checks Landlock read denial for a file outside
+// every granted root.
+func TestExecReadDeniedOutside(t *testing.T) {
+	cwd := t.TempDir()
+	sib := t.TempDir()
+	mustWriteFile(t, filepath.Join(sib, "secret.txt"), "secret\n")
+	r := newTestRunner(t, cwd, false)
+
+	res, err := r.Execute(context.Background(), r.BashPolicy(), Action{
+		Kind: "exec",
+		Exec: ExecOp{Command: "cat", Args: []string{filepath.Join(sib, "secret.txt")}, Dir: cwd},
+	})
+	if err != nil {
+		t.Fatalf("the command itself should run (denial is the command's problem): %v", err)
+	}
+	if res.ExitCode == 0 {
+		t.Errorf("expected non-zero exit (Landlock denial), output = %q", res.Output)
+	}
+	if !strings.Contains(strings.ToLower(res.Stderr), "denied") && !strings.Contains(strings.ToLower(res.Stderr), "permission") {
+		t.Errorf("stderr = %q, want a permission error", res.Stderr)
+	}
+}
+
+// TestExecWriteDeniedOutside checks Landlock write denial for a directory
+// outside the write roots.
+func TestExecWriteDeniedOutside(t *testing.T) {
+	cwd := t.TempDir()
+	sib := t.TempDir()
+	r := newTestRunner(t, cwd, false)
+
+	_, err := r.Execute(context.Background(), r.BashPolicy(), Action{
+		Kind: "exec",
+		Exec: ExecOp{
+			Command: "sh",
+			Args:    []string{"-c", "echo pwned > " + filepath.Join(sib, "pwned.txt")},
+			Dir:     cwd,
+		},
+	})
+	if err != nil {
+		t.Fatalf("sandbox error: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(sib, "pwned.txt")); statErr == nil {
+		t.Error("file was written outside the write roots: Landlock failed to contain the write")
+	}
+}
+
+// TestExecBinaryDeniedOutside checks that executing a binary that lives
+// outside the exec roots is denied.
+func TestExecBinaryDeniedOutside(t *testing.T) {
+	cwd := t.TempDir()
+	sib := t.TempDir()
+	catPath, err := exec.LookPath("cat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Copy the binary into the sibling dir (parent, unrestricted).
+	data, err := os.ReadFile(catPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	odd := filepath.Join(sib, "oddcat")
+	if err := os.WriteFile(odd, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Dynamic binaries need the interpreter; use the real binary path form
+	// via env to avoid a copy of the loader. Fallback: still expect denial.
+	r := newTestRunner(t, cwd, false)
+
+	res, err := r.Execute(context.Background(), r.BashPolicy(), Action{
+		Kind: "exec",
+		Exec: ExecOp{Command: odd, Args: []string{"--version"}, Dir: cwd},
+	})
+	if err != nil {
+		// Expected: the exec itself is denied (EACCES), reported as a
+		// sandbox-level failure with the marker.
+		if !strings.Contains(err.Error(), "exec") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		return
+	}
+	t.Errorf("expected denial, got exit %d output %q", res.ExitCode, res.Output)
+}
+
+// TestExecMissingCommand checks the child's own failure path (marker +
+// exit 127) is classified as a sandbox error by the parent.
+func TestExecMissingCommand(t *testing.T) {
+	cwd := t.TempDir()
+	r := newTestRunner(t, cwd, false)
+
+	_, err := r.Execute(context.Background(), r.BashPolicy(), Action{
+		Kind: "exec",
+		Exec: ExecOp{Command: "definitely-not-a-real-command-xyz"},
+	})
+	if err == nil {
+		t.Fatal("expected sandbox error for missing command")
+	}
+	if !strings.Contains(err.Error(), "cannot resolve") {
+		t.Errorf("error = %v", err)
+	}
+}
+
+// TestExecEnvOverride checks that spec env overrides reach the command.
+func TestExecEnvOverride(t *testing.T) {
+	cwd := t.TempDir()
+	r := newTestRunner(t, cwd, false)
+
+	res, err := r.Execute(context.Background(), r.BashPolicy(), Action{
+		Kind: "exec",
+		Exec: ExecOp{
+			Command: "sh",
+			Args:    []string{"-c", "echo $FRED_TEST_VAR"},
+			Env:     []string{"FRED_TEST_VAR=from-spec"},
+			Dir:     cwd,
+		},
+	})
+	if err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	if res.Output != "from-spec\n" {
+		t.Errorf("output = %q, want from-spec", res.Output)
+	}
+}
+
+// TestInsecureModeBypassesLandlock proves the explicit opt-in differential:
+// with insecure=true the same call that Landlock denied succeeds.
+func TestInsecureModeBypassesLandlock(t *testing.T) {
+	cwd := t.TempDir()
+	sib := t.TempDir()
+	mustWriteFile(t, filepath.Join(sib, "secret.txt"), "secret\n")
+	r := newTestRunner(t, cwd, true) // insecure
+	if !r.Insecure() {
+		t.Fatal("Insecure() = false")
+	}
+
+	res, err := r.Execute(context.Background(), r.BashPolicy(), Action{
+		Kind: "exec",
+		Exec: ExecOp{Command: "cat", Args: []string{filepath.Join(sib, "secret.txt")}, Dir: cwd},
+	})
+	if err != nil {
+		t.Fatalf("insecure exec: %v (stderr: %s)", err, res.Stderr)
+	}
+	if res.Output != "secret\n" {
+		t.Errorf("output = %q", res.Output)
+	}
+}
+
+// TestMCPSpawn checks the long-running child path: the child enforces the
+// policy and execs the server, which the parent then drives over pipes.
+func TestMCPSpawn(t *testing.T) {
+	cwd := t.TempDir()
+	r := newTestRunner(t, cwd, false)
+
+	lp, err := r.Spawn(context.Background(), r.BashPolicy(), Action{
+		Kind: "exec",
+		Exec: ExecOp{Command: "cat", Dir: cwd}, // cat: stdio echo "server"
+	})
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	// Reap on any exit; harmless if the process already finished.
+	defer func() {
+		_ = lp.Process.Kill()
+		_ = lp.Wait()
+	}()
+
+	if _, err := lp.Stdin.Write([]byte("ping\n")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	_ = lp.Stdin.Close() // cat sees EOF, flushes and exits
+	out, err := io.ReadAll(lp.Stdout)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if string(out) != "ping\n" {
+		t.Errorf("echo = %q", out)
+	}
+}
