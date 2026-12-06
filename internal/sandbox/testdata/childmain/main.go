@@ -1,3 +1,7 @@
+// Copyright 2026 UNO-SOFT Ltd.
+//
+// SPDX-License-Identifier: AGPL-3.0
+
 // childmain is a test helper: a standalone binary that runs the fred
 // sandbox child (the "__sandbox-run" side). The sandbox tests build it so
 // they can exercise the real Landlock child without depending on the

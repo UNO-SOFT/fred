@@ -1,0 +1,162 @@
+// Copyright 2026 UNO-SOFT Ltd.
+//
+// SPDX-License-Identifier: AGPL-3.0
+
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// anthropicProvider implements Provider for the Anthropic /v1/messages API.
+//
+// Two structural differences from OpenAI are handled here:
+//   - the system prompt is a top-level "system" field, not a message;
+//   - tool calls are "tool_use" content blocks and tool results are
+//     "tool_result" blocks inside user messages.
+type anthropicProvider struct {
+	ep *endpoint
+}
+
+// --- wire types (Anthropic) ---
+
+// anBlock is one content block; the populated fields depend on Type.
+type anBlock struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text,omitempty"`        // type=text
+	ID        string          `json:"id,omitempty"`          // type=tool_use
+	Name      string          `json:"name,omitempty"`        // type=tool_use
+	Input     json.RawMessage `json:"input,omitempty"`       // type=tool_use
+	ToolUseID string          `json:"tool_use_id,omitempty"` // type=tool_result
+	Content   string          `json:"content,omitempty"`     // type=tool_result
+}
+
+type anMessage struct {
+	Role    string `json:"role"`
+	Content any    `json:"content"` // string or []anBlock
+}
+
+type anTool struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	InputSchema json.RawMessage `json:"input_schema"`
+}
+
+type anRequest struct {
+	Model     string      `json:"model"`
+	MaxTokens int         `json:"max_tokens"`
+	System    string      `json:"system,omitempty"`
+	Messages  []anMessage `json:"messages"`
+	Tools     []anTool    `json:"tools,omitempty"`
+}
+
+type anResponse struct {
+	Content    []anBlock `json:"content"`
+	StopReason string    `json:"stop_reason"`
+}
+
+// Name reports the provider kind.
+func (p *anthropicProvider) Name() string { return "anthropic" }
+
+func (p *anthropicProvider) Complete(ctx context.Context, req Request) (Response, error) {
+	var system strings.Builder
+	var messages []anMessage
+	var pendingTool []anBlock // consecutive RoleTool messages merge into one user turn
+
+	flushTool := func() {
+		if len(pendingTool) > 0 {
+			messages = append(messages, anMessage{Role: "user", Content: pendingTool})
+			pendingTool = nil
+		}
+	}
+
+	for _, m := range req.Messages {
+		switch m.Role {
+		case RoleSystem:
+			if system.Len() > 0 {
+				system.WriteString("\n")
+			}
+			system.WriteString(m.Content)
+		case RoleUser:
+			flushTool()
+			messages = append(messages, anMessage{Role: "user", Content: m.Content})
+		case RoleAssistant:
+			flushTool()
+			var blocks []anBlock
+			if m.Content != "" {
+				blocks = append(blocks, anBlock{Type: "text", Text: m.Content})
+			}
+			for _, tc := range m.ToolCalls {
+				blocks = append(blocks, anBlock{
+					Type:  "tool_use",
+					ID:    tc.ID,
+					Name:  tc.Name,
+					Input: rawOrEmpty(tc.Arguments),
+				})
+			}
+			if len(blocks) == 0 {
+				blocks = append(blocks, anBlock{Type: "text", Text: ""})
+			}
+			messages = append(messages, anMessage{Role: "assistant", Content: blocks})
+		case RoleTool:
+			pendingTool = append(pendingTool, anBlock{
+				Type:      "tool_result",
+				ToolUseID: m.ToolCallID,
+				Content:   m.Content,
+			})
+		}
+	}
+	flushTool()
+
+	tools := make([]anTool, 0, len(req.Tools))
+	for _, t := range req.Tools {
+		tools = append(tools, anTool{
+			Name:        t.Name,
+			Description: t.Description,
+			InputSchema: rawOrEmpty(t.Parameters),
+		})
+	}
+
+	maxTokens := req.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = 4096
+	}
+	body, err := json.Marshal(anRequest{
+		Model:     req.Model,
+		MaxTokens: maxTokens,
+		System:    system.String(),
+		Messages:  messages,
+		Tools:     tools,
+	})
+	if err != nil {
+		return Response{}, fmt.Errorf("provider: encode request: %v", err)
+	}
+
+	// Anthropic authenticates via the x-api-key header (configured on the
+	// endpoint in New), not the Authorization Bearer header.
+	data, err := p.ep.postJSON(ctx, "/v1/messages", body)
+	if err != nil {
+		return Response{}, err
+	}
+	var resp anResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return Response{}, fmt.Errorf("provider: decode response: %v (body: %s)", err, snippet(data))
+	}
+	out := Response{FinishReason: resp.StopReason}
+	for _, b := range resp.Content {
+		switch b.Type {
+		case "text":
+			out.Content += b.Text
+		case "tool_use":
+			args := string(b.Input)
+			if strings.TrimSpace(args) == "" {
+				args = "{}"
+			}
+			out.ToolCalls = append(out.ToolCalls, ToolCall{ID: b.ID, Name: b.Name, Arguments: args})
+		}
+	}
+	return out, nil
+}

@@ -1,3 +1,7 @@
+// Copyright 2026 UNO-SOFT Ltd.
+//
+// SPDX-License-Identifier: AGPL-3.0
+
 // child.go implements the "fred __sandbox-run" child process: the Landlock
 // entry point that every fred tool call passes through.
 //
@@ -13,9 +17,14 @@ package sandbox
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +32,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/landlock-lsm/go-landlock/landlock"
 )
@@ -58,6 +68,8 @@ func RunChild() int {
 		return runFile(sp.Action.File)
 	case "exec":
 		return runExec(sp.Action.Exec) // returns only on error; success replaces the process
+	case "http":
+		return runHTTP(sp.Action.HTTP)
 	default:
 		return fail(2, fmt.Sprintf("unknown action kind %q", sp.Action.Kind))
 	}
@@ -408,4 +420,130 @@ func runExec(op ExecOp) int {
 		return fail(127, fmt.Sprintf("exec %s: %v", name, err))
 	}
 	return 0 // unreachable: exec replaces the process
+}
+
+// runHTTP performs one sandboxed HTTP(S) request against pre-resolved IPs and
+// prints a JSON result: {"status":N,"header":{...},"body":"..."}.
+//
+// The host is resolved by the (unrestricted) parent and passed in op.IPs,
+// because Go's default DNS resolver uses UDP/53 which Landlock ABI < 10
+// cannot grant. Only the pre-resolved IPs are dialed, so a response cannot
+// steer the child at a different host. Redirects are not followed; a 3xx is
+// returned to the caller with the Location header, as data.
+func runHTTP(op HTTPOp) int {
+	u, err := url.Parse(op.URL)
+	if err != nil {
+		return fail(1, fmt.Sprintf("http: parse url: %v", err))
+	}
+	switch u.Scheme {
+	case "http", "https":
+	default:
+		return fail(1, fmt.Sprintf("http: unsupported scheme %q (only http/https)", u.Scheme))
+	}
+	method := op.Method
+	if method == "" {
+		method = http.MethodGet
+	}
+	host := u.Hostname()
+	if host == "" {
+		return fail(1, "http: url has no host")
+	}
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	if len(op.IPs) == 0 {
+		return fail(1, "http: no pre-resolved IPs; the caller must resolve DNS")
+	}
+
+	timeout := 30 * time.Second
+	if op.Timeout != "" {
+		if timeout, err = time.ParseDuration(op.Timeout); err != nil {
+			return fail(1, fmt.Sprintf("http: invalid timeout %q: %v", op.Timeout, err))
+		}
+	}
+
+	dial := func(ctx context.Context) (net.Conn, error) {
+		var first error
+		for _, ip := range op.IPs {
+			c, derr := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", net.JoinHostPort(ip, port))
+			if derr == nil {
+				return c, nil
+			}
+			first = derr
+		}
+		return nil, fmt.Errorf("cannot reach %s via pre-resolved IPs %v: %v", host, op.IPs, first)
+	}
+
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dial(ctx)
+		},
+		ForceAttemptHTTP2: false,
+	}
+	if u.Scheme == "https" {
+		tr.TLSClientConfig = &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+	}
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse // redirects are data, not followed
+		},
+	}
+
+	var body io.Reader
+	if op.Body != "" {
+		body = strings.NewReader(op.Body)
+	}
+	req, err := http.NewRequest(method, u.String(), body)
+	if err != nil {
+		return fail(1, fmt.Sprintf("http: %v", err))
+	}
+	for k, v := range op.Header {
+		req.Header.Set(k, v)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return fail(1, fmt.Sprintf("http: %v", err))
+	}
+	defer resp.Body.Close()
+
+	max := op.MaxBytes
+	if max <= 0 {
+		max = 1 << 20
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(max)))
+	if err != nil {
+		return fail(1, fmt.Sprintf("http: read body: %v", err))
+	}
+
+	headers := map[string]string{}
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		headers["content-type"] = ct
+	}
+	if cl := resp.Header.Get("Content-Length"); cl != "" {
+		headers["content-length"] = cl
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		if loc := resp.Header.Get("Location"); loc != "" {
+			headers["location"] = loc
+		}
+	}
+
+	out, err := json.Marshal(map[string]any{
+		"status": resp.StatusCode,
+		"header": headers,
+		"body":   string(data),
+	})
+	if err != nil {
+		return fail(1, fmt.Sprintf("http: encode result: %v", err))
+	}
+	fmt.Fprintln(os.Stdout, string(out))
+	return 0
 }

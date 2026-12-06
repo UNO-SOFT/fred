@@ -1,0 +1,140 @@
+// Copyright 2026 UNO-SOFT Ltd.
+//
+// SPDX-License-Identifier: AGPL-3.0
+
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+)
+
+// openaiProvider implements Provider for OpenAI-compatible /chat/completions
+// endpoints (OpenAI, and OpenAI-compatible local servers such as Ollama or
+// LM Studio when pointed at their /v1).
+type openaiProvider struct {
+	ep *endpoint
+}
+
+// --- wire types (OpenAI) ---
+
+type oaMessage struct {
+	Role       string       `json:"role"`
+	Content    string       `json:"content"`
+	ToolCalls  []oaToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string       `json:"tool_call_id,omitempty"`
+}
+
+type oaToolCall struct {
+	ID       string     `json:"id"`
+	Type     string     `json:"type"`
+	Function oaFunction `json:"function"`
+}
+
+type oaFunction struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+type oaTool struct {
+	Type     string     `json:"type"`
+	Function oaToolFunc `json:"function"`
+}
+
+type oaToolFunc struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Parameters  json.RawMessage `json:"parameters,omitempty"`
+}
+
+type oaRequest struct {
+	Model     string      `json:"model"`
+	Messages  []oaMessage `json:"messages"`
+	Tools     []oaTool    `json:"tools,omitempty"`
+	MaxTokens int         `json:"max_tokens,omitempty"`
+}
+
+type oaResponse struct {
+	Choices []struct {
+		Message struct {
+			Content   string       `json:"content"`
+			ToolCalls []oaToolCall `json:"tool_calls"`
+		} `json:"message"`
+		FinishReason string `json:"finish_reason"`
+	} `json:"choices"`
+}
+
+// Complete performs an OpenAI /chat/completions call.
+func (p *openaiProvider) Name() string { return "openai" }
+
+func (p *openaiProvider) Complete(ctx context.Context, req Request) (Response, error) {
+	messages := make([]oaMessage, 0, len(req.Messages))
+	for _, m := range req.Messages {
+		switch m.Role {
+		case RoleSystem, RoleUser, RoleAssistant:
+			om := oaMessage{Role: string(m.Role), Content: m.Content}
+			for _, tc := range m.ToolCalls {
+				om.ToolCalls = append(om.ToolCalls, oaToolCall{
+					ID:       tc.ID,
+					Type:     "function",
+					Function: oaFunction{Name: tc.Name, Arguments: tc.Arguments},
+				})
+			}
+			messages = append(messages, om)
+		case RoleTool:
+			messages = append(messages, oaMessage{Role: "tool", ToolCallID: m.ToolCallID, Content: m.Content})
+		}
+	}
+	tools := make([]oaTool, 0, len(req.Tools))
+	for _, t := range req.Tools {
+		tools = append(tools, oaTool{
+			Type: "function",
+			Function: oaToolFunc{
+				Name:        t.Name,
+				Description: t.Description,
+				Parameters:  rawOrEmpty(t.Parameters),
+			},
+		})
+	}
+
+	body, err := json.Marshal(oaRequest{
+		Model:     req.Model,
+		Messages:  messages,
+		Tools:     tools,
+		MaxTokens: req.MaxTokens,
+	})
+	if err != nil {
+		return Response{}, fmt.Errorf("provider: encode request: %v", err)
+	}
+	data, err := p.ep.postJSON(ctx, "/chat/completions", body)
+	if err != nil {
+		return Response{}, err
+	}
+	var resp oaResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return Response{}, fmt.Errorf("provider: decode response: %v (body: %s)", err, snippet(data))
+	}
+	if len(resp.Choices) == 0 {
+		return Response{}, fmt.Errorf("provider: empty choices in response")
+	}
+	ch := resp.Choices[0]
+	out := Response{Content: ch.Message.Content, FinishReason: ch.FinishReason}
+	for _, tc := range ch.Message.ToolCalls {
+		out.ToolCalls = append(out.ToolCalls, ToolCall{
+			ID:        tc.ID,
+			Name:      tc.Function.Name,
+			Arguments: tc.Function.Arguments,
+		})
+	}
+	return out, nil
+}
+
+// rawOrEmpty returns the JSON schema as a raw message, defaulting to an empty
+// object when the schema is blank (some tools take no arguments).
+func rawOrEmpty(s string) json.RawMessage {
+	if s == "" {
+		return json.RawMessage("{}")
+	}
+	return json.RawMessage(s)
+}

@@ -1,3 +1,7 @@
+// Copyright 2026 UNO-SOFT Ltd.
+//
+// SPDX-License-Identifier: AGPL-3.0
+
 // Package sandbox runs every fred tool call inside a freshly spawned,
 // Landlock-sandboxed child process.
 //
@@ -41,9 +45,10 @@ type Policy struct {
 
 // Action is what the sandboxed child does.
 type Action struct {
-	Kind string `json:"kind"` // "file" or "exec"
+	Kind string `json:"kind"` // "file" | "exec" | "http"
 	File FileOp `json:"file,omitempty"`
 	Exec ExecOp `json:"exec,omitempty"`
+	HTTP HTTPOp `json:"http,omitempty"`
 }
 
 // FileOp is a rooted file operation performed via os.Root in the child.
@@ -66,6 +71,23 @@ type ExecOp struct {
 	Args    []string `json:"args,omitempty"`
 	Dir     string   `json:"dir,omitempty"`
 	Env     []string `json:"env,omitempty"` // "KEY=VALUE" overrides for the command
+}
+
+// HTTPOp is a single HTTP(S) request performed inside the sandbox.
+//
+// DNS is pre-resolved by the parent, which is unrestricted: the child's
+// Landlock policy grants only the TCP connect ports, and Go's default DNS
+// resolver (UDP/53) is not available under Landlock ABI < 10. The child
+// therefore dials only the pre-resolved IPs. Redirects are not followed:
+// a 3xx is returned to the caller as data.
+type HTTPOp struct {
+	Method   string            `json:"method"` // GET | POST | PUT | DELETE
+	URL      string            `json:"url"`
+	Body     string            `json:"body,omitempty"`
+	Header   map[string]string `json:"header,omitempty"`
+	MaxBytes int               `json:"max_bytes,omitempty"`
+	Timeout  string            `json:"timeout,omitempty"`
+	IPs      []string          `json:"ips,omitempty"` // pre-resolved by the parent
 }
 
 // spec is the JSON passed to the child via the FRED_SANDBOX_SPEC env var.
@@ -283,4 +305,16 @@ func (r *Runner) MCPPolicy(read, write []string, tcp []int) Policy {
 	ro = append(ro, read...)
 	rw := append([]string{}, write...)
 	return Policy{RODirs: ro, RWDirs: rw, TCP: tcp}
+}
+
+// WebPolicy is the policy for the web_search and http_fetch tools. The
+// child performs a network read only: the runtime read roots (which include
+// the system certificate directories, e.g. /etc/ssl or the Nix store on
+// NixOS) plus the TCP ports the caller resolved. No file write surface, no
+// exec.
+func (r *Runner) WebPolicy(ports []int) Policy {
+	return Policy{
+		RODirs: append([]string{}, r.res.RuntimeRead...),
+		TCP:    ports,
+	}
 }

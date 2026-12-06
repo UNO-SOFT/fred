@@ -1,3 +1,7 @@
+// Copyright 2026 UNO-SOFT Ltd.
+//
+// SPDX-License-Identifier: AGPL-3.0
+
 package sandbox
 
 import (

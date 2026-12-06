@@ -1,3 +1,7 @@
+// Copyright 2026 UNO-SOFT Ltd.
+//
+// SPDX-License-Identifier: AGPL-3.0
+
 // Package config loads and validates fred configuration.
 //
 // fred is TOML-only. Precedence (highest wins): an explicit --config file,
