@@ -6,11 +6,16 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -429,4 +434,96 @@ func TestMCPSpawn(t *testing.T) {
 	if string(out) != "ping\n" {
 		t.Errorf("echo = %q", out)
 	}
+}
+
+// TestHTTPFetch checks the sandboxed HTTP action: the child dials the
+// pre-resolved IP and returns a JSON result with status and body.
+func TestHTTPFetch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Test") != "yes" {
+			t.Errorf("X-Test = %q", r.Header.Get("X-Test"))
+		}
+		fmt.Fprintf(w, "hello from %s", r.URL.Path)
+	}))
+	defer srv.Close()
+
+	host, portStr, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	ips, err := net.LookupIP(host)
+	if err != nil || len(ips) == 0 {
+		t.Fatalf("resolve %s: %v", host, err)
+	}
+
+	cwd := t.TempDir()
+	r := newTestRunner(t, cwd, false)
+	res, err := r.Execute(context.Background(), r.WebPolicy([]int{port}), Action{
+		Kind: "http",
+		HTTP: HTTPOp{
+			Method: "GET",
+			URL:    srv.URL + "/x",
+			Header: map[string]string{"X-Test": "yes"},
+			IPs:    ipsToStrings(ips),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v (stderr: %s)", err, res.Stderr)
+	}
+	var out struct {
+		Status int               `json:"status"`
+		Header map[string]string `json:"header"`
+		Body   string            `json:"body"`
+	}
+	if err := json.Unmarshal([]byte(res.Output), &out); err != nil {
+		t.Fatalf("decode http result: %v (output: %s)", err, res.Output)
+	}
+	if out.Status != 200 {
+		t.Errorf("status = %d", out.Status)
+	}
+	if out.Body != "hello from /x" {
+		t.Errorf("body = %q", out.Body)
+	}
+}
+
+// TestHTTPPortDenied checks that a connect to a port outside the policy is
+// refused by Landlock, so the child reports a sandbox-level failure rather
+// than silently succeeding.
+func TestHTTPPortDenied(t *testing.T) {
+	// Server A's port is the only one the policy will grant.
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "A")
+	}))
+	defer srvA.Close()
+	_, portA, _ := net.SplitHostPort(srvA.Listener.Addr().String())
+	portAi, _ := strconv.Atoi(portA)
+
+	// Server B is on a different, un-granted port.
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "B")
+	}))
+	defer srvB.Close()
+	hostB, _, _ := net.SplitHostPort(srvB.Listener.Addr().String())
+	ipsB, err := net.LookupIP(hostB)
+	if err != nil {
+		t.Fatalf("resolve B: %v", err)
+	}
+
+	cwd := t.TempDir()
+	r := newTestRunner(t, cwd, false)
+	// Policy grants only port A; the request targets B.
+	_, err = r.Execute(context.Background(), r.WebPolicy([]int{portAi}), Action{
+		Kind: "http",
+		HTTP: HTTPOp{Method: "GET", URL: srvB.URL, IPs: ipsToStrings(ipsB)},
+	})
+	if err == nil {
+		t.Fatal("expected a sandbox failure for an un-granted port, got success")
+	}
+}
+
+// ipsToStrings converts net.IP values to their string form for the spec.
+func ipsToStrings(ips []net.IP) []string {
+	out := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		out = append(out, ip.String())
+	}
+	return out
 }
