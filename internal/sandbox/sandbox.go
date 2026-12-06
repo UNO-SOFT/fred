@@ -318,3 +318,11 @@ func (r *Runner) WebPolicy(ports []int) Policy {
 		TCP:    ports,
 	}
 }
+
+// SkillPolicy is the policy for the skill tools (list_skills / load_skill):
+// read access to the skill directories and the runtime read roots only.
+func (r *Runner) SkillPolicy() Policy {
+	ro := append([]string{}, r.res.RuntimeRead...)
+	ro = append(ro, r.res.SkillDirs...)
+	return Policy{RODirs: ro}
+}
