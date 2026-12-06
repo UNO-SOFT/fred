@@ -1,0 +1,7 @@
+# Built fred binary
+/fred
+/fred-*
+
+# Editor / OS noise
+.DS_Store
+*.swp

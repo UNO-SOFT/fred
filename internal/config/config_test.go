@@ -189,6 +189,57 @@ tcp_ports = [99999]
 	}
 }
 
+func TestMCPGateDefault(t *testing.T) {
+	writeUserCfg(t, "")
+
+	// Unset gate: gated by default (fail-safe).
+	cwd := t.TempDir()
+	writeProjectCfg(t, cwd, `
+[[mcp_servers]]
+name = "a"
+command = "x"
+`)
+	res, err := Load("", cwd)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !res.Cfg.MCPServers[0].GateEnabled() {
+		t.Error("unset gate should be gated by default")
+	}
+
+	// Explicit gate = false: ungated.
+	cwd2 := t.TempDir()
+	writeProjectCfg(t, cwd2, `
+[[mcp_servers]]
+name = "b"
+command = "x"
+gate = false
+`)
+	res2, err := Load("", cwd2)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if res2.Cfg.MCPServers[0].GateEnabled() {
+		t.Error("gate = false should disable the gate")
+	}
+
+	// Explicit gate = true: gated.
+	cwd3 := t.TempDir()
+	writeProjectCfg(t, cwd3, `
+[[mcp_servers]]
+name = "c"
+command = "x"
+gate = true
+`)
+	res3, err := Load("", cwd3)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !res3.Cfg.MCPServers[0].GateEnabled() {
+		t.Error("gate = true should be gated")
+	}
+}
+
 func TestExplicitConfig(t *testing.T) {
 	writeUserCfg(t, "")
 	cwd := t.TempDir()

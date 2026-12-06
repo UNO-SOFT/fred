@@ -102,7 +102,15 @@ type MCPServerConfig struct {
 	ReadRoots  []string          `json:"read_roots"`
 	WriteRoots []string          `json:"write_roots"`
 	TCP        []int             `json:"tcp_ports"`
-	Gate       bool              `json:"gate"` // default true
+	Gate       *bool             `json:"gate,omitempty"` // unset = gated (see GateEnabled)
+}
+
+// GateEnabled reports whether the server's tools are gated (require a human
+// approval before they run). The default is GATED: an unset gate means the
+// human decides. Set gate = false explicitly to let the server's tools run
+// without asking; gate = true is the explicit form of the default.
+func (m MCPServerConfig) GateEnabled() bool {
+	return m.Gate == nil || *m.Gate
 }
 
 // Resolved is the validated, absolute-path form of Config used at runtime.

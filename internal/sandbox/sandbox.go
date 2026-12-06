@@ -23,7 +23,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -141,10 +140,37 @@ func (r *Runner) specJSON(pol Policy, act Action) (string, error) {
 }
 
 // newCmd builds the child command with the spec in the environment.
-func (r *Runner) newCmd(specStr string) *exec.Cmd {
-	cmd := exec.Command(r.self, "__sandbox-run")
+func (r *Runner) newCmd(ctx context.Context, specStr string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, r.self, "__sandbox-run")
 	cmd.Env = append(os.Environ(), "FRED_SANDBOX_SPEC="+specStr)
 	return cmd
+}
+
+// execOutCap bounds the captured stdout/stderr of an exec action. A chatty
+// command must not exhaust the parent's memory: each stream captures at most
+// this many bytes and silently discards the rest (the command keeps
+// running), and a marker is appended to the truncated stream.
+const execOutCap = 16 << 20
+
+// cappedWriter captures at most cap bytes and discards the rest. It never
+// fails, so a blocked read can never stall a command writing to it.
+type cappedWriter struct {
+	buf  *bytes.Buffer
+	cap  int
+	full bool
+}
+
+func (w *cappedWriter) Write(p []byte) (int, error) {
+	if w.full {
+		return len(p), nil
+	}
+	if room := w.cap - w.buf.Len(); len(p) < room {
+		w.buf.Write(p)
+	} else {
+		w.buf.Write(p[:room])
+		w.full = true
+	}
+	return len(p), nil
 }
 
 // Execute runs a file or exec Action in a fresh sandboxed child and returns
@@ -157,7 +183,7 @@ func (r *Runner) Execute(ctx context.Context, pol Policy, act Action) (Result, e
 	if err != nil {
 		return Result{}, err
 	}
-	cmd := r.newCmd(specStr)
+	cmd := r.newCmd(ctx, specStr)
 
 	if act.Kind == "file" && act.File.Op == "write" {
 		cmd.Stdin = strings.NewReader(act.File.Data)
@@ -167,8 +193,16 @@ func (r *Runner) Execute(ctx context.Context, pol Policy, act Action) (Result, e
 	}
 
 	var out, errb bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errb
+	var stdoutCap, stderrCap *cappedWriter
+	if act.Kind == "exec" {
+		stdoutCap = &cappedWriter{buf: &out, cap: execOutCap}
+		stderrCap = &cappedWriter{buf: &errb, cap: execOutCap}
+		cmd.Stdout = stdoutCap
+		cmd.Stderr = stderrCap
+	} else {
+		cmd.Stdout = &out
+		cmd.Stderr = &errb
+	}
 
 	runErr := cmd.Run() // blocks until the child exits
 
@@ -176,6 +210,20 @@ func (r *Runner) Execute(ctx context.Context, pol Policy, act Action) (Result, e
 		Output: out.String(),
 		Stderr: errb.String(),
 	}
+	if stdoutCap != nil && stdoutCap.full {
+		res.Output += fmt.Sprintf("\n[fred: stdout truncated at %d bytes]", execOutCap)
+	}
+	if stderrCap != nil && stderrCap.full {
+		res.Stderr += fmt.Sprintf("\n[fred: stderr truncated at %d bytes]", execOutCap)
+	}
+
+	// A fired context (timeout or cancel) killed the child; report the abort
+	// as an error, not as a data exit code.
+	if ctx.Err() != nil {
+		res.Err = fmt.Errorf("sandbox: command aborted before completion: %v", ctx.Err())
+		return res, res.Err
+	}
+
 	if act.Kind == "exec" {
 		if exitErr, ok := runErr.(*exec.ExitError); ok {
 			res.ExitCode = exitErr.ExitCode()
@@ -212,56 +260,31 @@ func (r *Runner) Execute(ctx context.Context, pol Policy, act Action) (Result, e
 	return res, nil
 }
 
-// LiveProcess is a long-running sandboxed child (an MCP server) plus the
-// parent-side pipe ends the caller drives.
+// SpawnCmd builds a ready-to-Start command for a long-running sandboxed
+// child (an MCP stdio server). The child applies the policy and execs the
+// server; stdin/stdout are inherited by the server, so the caller pipes
+// them (the MCP SDK's CommandTransport does). Stderr is captured into the
+// returned buffer for error context, including the sandboxErrMarker
+// message if the policy could not be applied. The caller starts the
+// command and reaps it (cmd.Run / cmd.Wait).
 //
-// After Start, the child-side pipe ends (cmd.Stdin/cmd.Stdout/cmd.Stderr)
-// are closed in the parent, so callers must use these returned ends, not
-// the Cmd's fields.
-type LiveProcess struct {
-	Process *os.Process
-	Stdin   io.WriteCloser // parent's write end of the child's stdin
-	Stdout  io.ReadCloser  // parent's read end of the child's stdout
-	Stderr  io.ReadCloser  // parent's read end of the child's stderr
-	cmd     *exec.Cmd
-}
-
-// Wait reaps the child and closes the parent-side pipe ends.
-func (p *LiveProcess) Wait() error { return p.cmd.Wait() }
-
-// Spawn starts a long-running sandboxed child (for MCP servers) with pipes
-// the caller can drive. The child applies the policy and execs the server;
-// if the policy cannot be applied, the child exits non-zero with a
-// sandboxErrMarker message on stderr, which the caller will observe as an
-// early EOF on stdout plus that stderr content. The caller owns the returned
-// LiveProcess and must Wait on it.
-func (r *Runner) Spawn(ctx context.Context, pol Policy, act Action) (*LiveProcess, error) {
+// ctx governs the child's lifetime: when it is done, the child is killed
+// (exec.CommandContext), so a cancelled MCP call cannot leak the server.
+//
+// Note: because the SDK pipes stdin/stdout itself, Stdin and Stdout must
+// be left unset on the returned command.
+func (r *Runner) SpawnCmd(ctx context.Context, pol Policy, act Action) (*exec.Cmd, *bytes.Buffer, error) {
 	specStr, err := r.specJSON(pol, act)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	cmd := r.newCmd(specStr)
+	cmd := r.newCmd(ctx, specStr)
 	if act.Exec.Dir != "" {
 		cmd.Dir = act.Exec.Dir
 	}
-	// Keep the parent-side ends; the child-side ends (cmd.Stdin etc.) are
-	// closed in the parent after Start and must not be used.
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, fmt.Errorf("sandbox: stdin pipe: %v", err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("sandbox: stdout pipe: %v", err)
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, fmt.Errorf("sandbox: stderr pipe: %v", err)
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("sandbox: start mcp child: %v", err)
-	}
-	return &LiveProcess{Process: cmd.Process, Stdin: stdin, Stdout: stdout, Stderr: stderr, cmd: cmd}, nil
+	errb := &bytes.Buffer{}
+	cmd.Stderr = errb
+	return cmd, errb, nil
 }
 
 // --- Policy builders -------------------------------------------------------

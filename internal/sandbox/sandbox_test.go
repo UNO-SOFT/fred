@@ -381,6 +381,31 @@ func TestExecEnvOverride(t *testing.T) {
 	}
 }
 
+// TestExecOutputCapped checks that a chatty command cannot exhaust the
+// parent's memory: stdout is captured up to the cap and the marker is set.
+func TestExecOutputCapped(t *testing.T) {
+	cwd := t.TempDir()
+	r := newTestRunner(t, cwd, false)
+
+	// ~20 MiB of output, well over the 16 MiB capture cap.
+	res, err := r.Execute(context.Background(), r.BashPolicy(), Action{
+		Kind: "exec",
+		Exec: ExecOp{Command: "sh", Args: []string{"-c", "yes fredfredfred | head -c 20000000"}, Dir: cwd},
+	})
+	if err != nil {
+		t.Fatalf("exec: %v (stderr: %s)", err, res.Stderr)
+	}
+	if res.ExitCode != 0 {
+		t.Fatalf("exit = %d, want 0", res.ExitCode)
+	}
+	if len(res.Output) > execOutCap+64 {
+		t.Errorf("output = %d bytes, want at most ~%d", len(res.Output), execOutCap)
+	}
+	if !strings.Contains(res.Output, "stdout truncated") {
+		t.Errorf("output missing truncation marker (len %d)", len(res.Output))
+	}
+}
+
 // TestInsecureModeBypassesLandlock proves the explicit opt-in differential:
 // with insecure=true the same call that Landlock denied succeeds.
 func TestInsecureModeBypassesLandlock(t *testing.T) {
@@ -410,24 +435,36 @@ func TestMCPSpawn(t *testing.T) {
 	cwd := t.TempDir()
 	r := newTestRunner(t, cwd, false)
 
-	lp, err := r.Spawn(context.Background(), r.BashPolicy(), Action{
+	cmd, errb, err := r.SpawnCmd(context.Background(), r.BashPolicy(), Action{
 		Kind: "exec",
 		Exec: ExecOp{Command: "cat", Dir: cwd}, // cat: stdio echo "server"
 	})
 	if err != nil {
-		t.Fatalf("Spawn: %v", err)
+		t.Fatalf("SpawnCmd: %v", err)
+	}
+	// The MCP SDK's CommandTransport pipes stdin/stdout itself; mirror that.
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("stdin pipe: %v", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("stdout pipe: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start: %v (stderr: %s)", err, errb.String())
 	}
 	// Reap on any exit; harmless if the process already finished.
 	defer func() {
-		_ = lp.Process.Kill()
-		_ = lp.Wait()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 	}()
 
-	if _, err := lp.Stdin.Write([]byte("ping\n")); err != nil {
+	if _, err := stdin.Write([]byte("ping\n")); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	_ = lp.Stdin.Close() // cat sees EOF, flushes and exits
-	out, err := io.ReadAll(lp.Stdout)
+	_ = stdin.Close() // cat sees EOF, flushes and exits
+	out, err := io.ReadAll(stdout)
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}

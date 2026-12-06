@@ -71,7 +71,7 @@ func TestListAndLoad(t *testing.T) {
 	dirB := t.TempDir()
 	writeSkill(t, dirA, "alpha", "# alpha\nskill body A\n")
 	writeSkill(t, dirA, "beta", "# beta\n")
-	writeSkill(t, dirB, "beta", "# beta override\n") // shadows dirA's beta
+	writeSkill(t, dirB, "beta", "# beta override\n") // same name in a later dir; dirA wins
 	writeSkill(t, dirB, "gamma", "# gamma\n")
 	// A non-skill file and a badly named one are ignored.
 	if err := os.WriteFile(filepath.Join(dirA, "notes.txt"), []byte("x"), 0o644); err != nil {
@@ -113,13 +113,13 @@ func TestListAndLoad(t *testing.T) {
 	if body != "# alpha\nskill body A\n" {
 		t.Errorf("alpha body = %q", body)
 	}
-	// dirB shadows dirA.
+	// dirA is listed first, so its beta wins (project-before-user semantics).
 	body, err = st.Load(ctx, "beta")
 	if err != nil {
 		t.Fatalf("Load beta: %v", err)
 	}
-	if body != "# beta override\n" {
-		t.Errorf("beta body = %q, want the dirB shadow", body)
+	if body != "# beta\n" {
+		t.Errorf("beta body = %q, want the dirA (earlier dir) copy", body)
 	}
 }
 
