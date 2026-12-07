@@ -32,7 +32,6 @@ import (
 
 // Config is the fully merged fred configuration.
 type Config struct {
-	Approval   ApprovalConfig    `json:"approval"`
 	Sandbox    SandboxConfig     `json:"sandbox"`
 	Bash       BashConfig        `json:"bash"`
 	Skills     SkillsConfig      `json:"skills"`
@@ -53,13 +52,6 @@ type ProviderConfig struct {
 	APIKeyEnv string `json:"api_key_env"` // env var holding the key (default per kind)
 	LocalOnly bool   `json:"local_only"`  // fail-closed: base_url must resolve to a local address
 	MaxTokens int    `json:"max_tokens"`
-}
-
-type ApprovalConfig struct {
-	// Noninteractive decides how gated tools are handled when there is no
-	// human to ask ("deny" or "approve"). It applies to -p one-shot mode and
-	// to non-TTY stdin.
-	Noninteractive string `json:"noninteractive"`
 }
 
 type SandboxConfig struct {
@@ -93,21 +85,12 @@ type SkillsConfig struct {
 // MCPServerConfig describes one stdio MCP server.
 type MCPServerConfig struct {
 	Env        map[string]string `json:"env"`
-	Gate       *bool             `json:"gate,omitempty"` // unset = gated (see GateEnabled)
 	Name       string            `json:"name"`
 	Command    string            `json:"command"`
 	Args       []string          `json:"args"`
 	ReadRoots  []string          `json:"read_roots"`
 	WriteRoots []string          `json:"write_roots"`
 	TCP        []int             `json:"tcp_ports"`
-}
-
-// GateEnabled reports whether the server's tools are gated (require a human
-// approval before they run). The default is GATED: an unset gate means the
-// human decides. Set gate = false explicitly to let the server's tools run
-// without asking; gate = true is the explicit form of the default.
-func (m MCPServerConfig) GateEnabled() bool {
-	return m.Gate == nil || *m.Gate
 }
 
 // Resolved is the validated, absolute-path form of Config used at runtime.
@@ -274,9 +257,6 @@ func applyDefaults(cfg *Config) {
 	if cfg.Provider.MaxTokens <= 0 {
 		cfg.Provider.MaxTokens = 8192
 	}
-	if cfg.Approval.Noninteractive == "" {
-		cfg.Approval.Noninteractive = "deny"
-	}
 	if cfg.Bash.Timeout == "" {
 		cfg.Bash.Timeout = "120s"
 	}
@@ -310,11 +290,6 @@ func validate(cfg *Config) error {
 		if !isLocalURL(cfg.Provider.BaseURL) {
 			return fmt.Errorf("config: provider.local_only = true but base_url %q is not a local address; refusing to run", cfg.Provider.BaseURL)
 		}
-	}
-	switch cfg.Approval.Noninteractive {
-	case "deny", "approve":
-	default:
-		return fmt.Errorf("config: approval.noninteractive must be \"deny\" or \"approve\"")
 	}
 	for _, r := range append(append([]string{}, cfg.Sandbox.ReadRoots...), cfg.Sandbox.WriteRoots...) {
 		if r == "/" {

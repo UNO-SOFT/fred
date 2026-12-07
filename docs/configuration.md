@@ -40,16 +40,6 @@ The startup banner shows the provider source (`explicit --config`,
 `project .fred.toml`, `user config`, or `default`) so you always know which
 endpoint a given codebase talks to.
 
-## `[approval]`
-
-| Key | Default | Meaning |
-|-----|---------|---------|
-| `noninteractive` | `"deny"` | how gated tools are handled when no human is available (`"deny"` or `"approve"`) |
-
-Applies to `-p` one-shot mode and to non-TTY stdin. Interactive TTY sessions
-always ask. `--approve-all` / `--deny-all` on the command line override the
-config.
-
 ## `[sandbox]`
 
 | Key | Default | Meaning |
@@ -115,9 +105,6 @@ api_key   = "sk-..."
 [sandbox]
 read_roots  = ["$HOME/projects"]
 write_roots = ["$HOME/projects"]
-
-[approval]
-noninteractive = "deny"   # fail-closed for -p / piped sessions
 
 [web]
 search_max_results = 5

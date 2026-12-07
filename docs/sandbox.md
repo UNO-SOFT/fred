@@ -90,8 +90,7 @@ the error reported as an abort, not as an exit-code result.
 
 ## What this buys you
 
-- **Fail-closed by default:** no Landlock → no tool run; no approver →
-  gated tools denied; no key → provider calls fail.
+- **Fail-closed by default:** no Landlock → no tool run; no key → provider calls fail.
 - **Minimal per-call grant:** each child gets exactly the roots, ports, and
   exec set its action needs.
 - **Auditable surface:** the capability surface is the built-in tools,

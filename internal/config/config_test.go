@@ -43,8 +43,6 @@ base_url = "https://api.openai.com/v1"
 	writeProjectCfg(t, cwd, `
 [provider]
 model = "local-model"
-[approval]
-noninteractive = "approve"
 `)
 	res, err := Load("", cwd)
 	if err != nil {
@@ -58,9 +56,6 @@ noninteractive = "approve"
 	}
 	if res.Provider.BaseURL != "https://api.openai.com/v1" {
 		t.Errorf("base_url = %q, want inherited", res.Provider.BaseURL)
-	}
-	if res.Cfg.Approval.Noninteractive != "approve" {
-		t.Errorf("noninteractive = %q, want approve (project)", res.Cfg.Approval.Noninteractive)
 	}
 	if res.ProviderSource != "project .fred.toml" {
 		t.Errorf("provider source = %q, want project .fred.toml", res.ProviderSource)

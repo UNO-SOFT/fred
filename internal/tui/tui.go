@@ -7,8 +7,7 @@
 // management, no dependencies beyond the standard library.
 //
 // Every user line (that is not a /command) is one agent turn: the model may
-// answer directly or run tool calls; gated tools pause the loop and ask the
-// human for approval.
+// answer directly or run tool calls.
 package tui
 
 import (
@@ -22,7 +21,6 @@ import (
 
 	"github.com/UNO-SOFT/fred/internal/agent"
 	"github.com/UNO-SOFT/fred/internal/config"
-	"github.com/UNO-SOFT/fred/internal/provider"
 	"github.com/UNO-SOFT/fred/internal/session"
 )
 
@@ -43,8 +41,7 @@ type UI struct {
 
 // New returns a UI reading from stdin and writing to out. warnings (e.g. an
 // unreachable MCP server) are shown in the banner. The agent is injected
-// with SetAgent before Run (it needs the UI's approver, so it is built
-// after this UI).
+// with SetAgent before Run.
 func New(store *session.Store, res *config.Resolved, out io.Writer, tty bool, warnings ...string) *UI {
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024) // tolerate long pasted lines
@@ -61,24 +58,6 @@ func New(store *session.Store, res *config.Resolved, out io.Writer, tty bool, wa
 // SetAgent injects the agent (after it has been built with the UI's
 // Approver).
 func (u *UI) SetAgent(a *agent.Agent) { u.agent = a }
-
-// Approver is the interactive approval gate: it pauses the agent and asks
-// the human. Only "y"/"yes" approves (fail-closed on any other answer,
-// including an empty line). On denial the human may add a note, which the
-// agent forwards to the model as <tool_call_denied_with_instructions>.
-func (u *UI) Approver() agent.Approver {
-	return func(ctx context.Context, tc provider.ToolCall) (bool, string) {
-		fmt.Fprintf(u.out, "  [gate] %s %s\n", tc.Name, oneLine(tc.Arguments))
-		fmt.Fprint(u.out, "  approve? (y/n): ")
-		line := u.nextLine()
-		switch strings.ToLower(strings.TrimSpace(line)) {
-		case "y", "yes":
-			return true, ""
-		}
-		fmt.Fprint(u.out, "  note for the model (blank to skip): ")
-		return false, strings.TrimSpace(u.nextLine())
-	}
-}
 
 // Run starts the interactive loop under ctx; it returns on /exit, /quit or
 // EOF (piped stdin).
@@ -199,36 +178,30 @@ func (u *UI) banner() {
 func (u *UI) help() {
 	fmt.Fprintln(u.out, `Type a message to send it to the model; lines starting with "/" are commands.
   /help            this help
-  /tools           list the available tools (and which are gated)
+  /tools           list the available tools
   /model           show the active provider and model
   /sessions        list recent sessions
   /resume <id>     switch to an existing session
   /clear           clear the conversation context (same session id)
   /exit            leave (alias: /quit)
-Gated tools (write, edit, bash, web_search, http_fetch, MCP tools) pause and
-ask for approval before they run.`)
+`)
 }
 
 func (u *UI) tools() {
 	type info struct {
 		desc string
-		gate bool
 	}
 	byName := map[string]info{}
 	names := []string{}
 	for _, t := range u.agent.Tools() {
 		s := t.Spec()
-		byName[s.Name] = info{gate: t.Gate(), desc: firstLine(s.Description)}
+		byName[s.Name] = info{desc: firstLine(s.Description)}
 		names = append(names, s.Name)
 	}
 	sort.Strings(names)
 	for _, name := range names {
 		i := byName[name]
-		gate := ""
-		if i.gate {
-			gate = " [gated] "
-		}
-		fmt.Fprintf(u.out, "  %-16s%s%s\n", name, gate, i.desc)
+		fmt.Fprintf(u.out, "  %-16s%s\n", name, i.desc)
 	}
 }
 

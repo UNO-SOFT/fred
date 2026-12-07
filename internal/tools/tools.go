@@ -27,8 +27,6 @@ import (
 type Tool interface {
 	// Spec is the model-facing description.
 	Spec() provider.ToolSpec
-	// Gate reports whether a human must approve a call before it runs.
-	Gate() bool
 	// Run executes the tool with the model's JSON arguments object and
 	// returns the result text the agent feeds back to the model.
 	Run(ctx context.Context, args string) (string, error)

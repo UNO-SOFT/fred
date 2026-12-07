@@ -4,11 +4,17 @@
 
 // Package skills discovers and loads markdown skills.
 //
-// A skill is a single .md file in one of the configured skill directories
-// (the project .fred/skills and the user config skills dir by default). Its
-// file name (without .md) is the skill's name. Skills are plain instructional
-// text the model can load on demand; they are read through the same sandboxed
-// file path as every other tool, so a skill cannot escape the read roots.
+// A skill lives in one of the configured skill directories (the project
+// .fred/skills and the user config skills dir by default) in one of two
+// layouts:
+//
+//   - <name>.md directly in a skill dir: the skill is named <name>;
+//   - <name>/SKILL.md in a direct subdirectory: the skill is named <name>.
+//
+// The name identifies it to load_skill. Skills are plain instructional
+// text the model can load on demand; they are read through the same
+// sandboxed file path as every other tool, so a skill cannot escape the
+// read roots.
 package skills
 
 import (
@@ -33,8 +39,9 @@ func New(res *config.Resolved, runner *sandbox.Runner) *Store {
 
 // Skill is one discovered skill.
 type Skill struct {
-	Name string // file name without .md
+	Name string // skill name (see the package docs)
 	Dir  string // skill directory it was found in
+	Path string // path of the skill file relative to Dir
 }
 
 // validName reports whether s is a safe skill name ([a-z0-9_-]+).
@@ -50,8 +57,9 @@ func validName(s string) bool {
 	return true
 }
 
-// List returns the available skills across all configured directories.
-// A missing directory is not an error (it simply contributes nothing).
+// List returns the available skills across all configured directories,
+// including skills in subdirectories (each with a SKILL.md). A missing
+// directory is not an error (it simply contributes nothing).
 func (s *Store) List(ctx context.Context) ([]Skill, error) {
 	var out []Skill
 	seen := map[string]bool{}
@@ -68,57 +76,108 @@ func (s *Store) List(ctx context.Context) ([]Skill, error) {
 			}
 			return nil, fmt.Errorf("skills: list %s: %v", dir, err)
 		}
-		for _, line := range strings.Split(res.Output, "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" || !strings.HasPrefix(line, "file ") {
+		for _, c := range candidates(res.Output) {
+			if !validName(c.name) || seen[c.name] {
 				continue
 			}
-			// line: "file <name> (<size>)"
-			rest := strings.TrimPrefix(line, "file ")
-			name := strings.TrimSpace(rest)
-			if idx := strings.Index(name, " ("); idx > 0 {
-				name = name[:idx]
-			}
-			name = strings.TrimSpace(name)
-			if !strings.HasSuffix(name, ".md") {
+			// A directory only counts as a skill if it actually has a
+			// SKILL.md (a stray directory without one must not show up
+			// here only to fail on load).
+			if _, err := s.read(ctx, dir, c.path); err != nil {
 				continue
 			}
-			base := strings.TrimSuffix(name, ".md")
-			if !validName(base) || seen[base] {
-				continue
-			}
-			seen[base] = true
-			out = append(out, Skill{Name: base, Dir: dir})
+			seen[c.name] = true
+			out = append(out, Skill{Name: c.name, Dir: dir, Path: c.path})
 		}
 	}
 	return out, nil
 }
 
 // Load returns the content of the named skill. Directories are tried in
-// order; the first that contains the skill wins.
+// order; the first that contains the skill wins. Within a directory the
+// top-level <name>.md file wins over <name>/SKILL.md.
 func (s *Store) Load(ctx context.Context, name string) (string, error) {
 	if !validName(name) {
 		return "", fmt.Errorf("skills: invalid name %q (want [a-z0-9_-]+)", name)
 	}
 	var lastErr error
 	for _, dir := range s.res.SkillDirs {
-		res, err := s.runner.Execute(ctx, s.runner.SkillPolicy(), sandbox.Action{
-			Kind: "file",
-			File: sandbox.FileOp{Op: "read", Root: dir, Path: name + ".md"},
-		})
-		if err != nil {
-			lastErr = err
+		for _, path := range []string{name + ".md", name + "/SKILL.md"} {
+			body, err := s.read(ctx, dir, path)
+			if err == nil {
+				return body, nil
+			}
 			if isNotExist(err) {
 				continue
 			}
+			lastErr = err
 			return "", fmt.Errorf("skills: load %q: %v", name, err)
 		}
-		return res.Output, nil
 	}
 	if lastErr != nil {
 		return "", fmt.Errorf("skills: load %q: %v", name, lastErr)
 	}
 	return "", fmt.Errorf("skills: %q not found; use list_skills to see available skills", name)
+}
+
+// read reads the file at path relative to dir through the sandbox.
+func (s *Store) read(ctx context.Context, dir, path string) (string, error) {
+	res, err := s.runner.Execute(ctx, s.runner.SkillPolicy(), sandbox.Action{
+		Kind: "file",
+		File: sandbox.FileOp{Op: "read", Root: dir, Path: path},
+	})
+	if err != nil {
+		return "", err
+	}
+	return res.Output, nil
+}
+
+// candidate is a possible skill within one skill directory: the file
+// path relative to the directory and the skill name it would carry.
+type candidate struct {
+	name string
+	path string
+}
+
+// candidates derives the candidate skills from one "list" output:
+// top-level *.md files (name = file name without .md) and subdirectories
+// (name = directory name, path = <dir>/SKILL.md). Symlinks are treated
+// by their name: *.md like files, everything else like directories; the
+// probe read in List decides which it really is.
+func candidates(listOut string) []candidate {
+	var out []candidate
+	for _, line := range strings.Split(listOut, "\n") {
+		line = strings.TrimSpace(line)
+		sp := strings.IndexByte(line, ' ')
+		if sp <= 0 {
+			continue
+		}
+		kind, rest := line[:sp], line[sp+1:]
+		// rest: "<name> (<size>)"; the size suffix is the last " ("
+		// (a name may itself contain spaces, which is invalid anyway).
+		if idx := strings.LastIndex(rest, " ("); idx > 0 {
+			rest = rest[:idx]
+		}
+		name := strings.TrimSpace(rest)
+		if name == "" {
+			continue
+		}
+		switch kind {
+		case "file":
+			if !strings.HasSuffix(name, ".md") {
+				continue
+			}
+			out = append(out, candidate{name: strings.TrimSuffix(name, ".md"), path: name})
+		case "dir/", "link":
+			if strings.HasSuffix(name, ".md") {
+				// A symlink to a file named *.md.
+				out = append(out, candidate{name: strings.TrimSuffix(name, ".md"), path: name})
+			} else {
+				out = append(out, candidate{name: name, path: name + "/SKILL.md"})
+			}
+		}
+	}
+	return out
 }
 
 // isNotExist reports whether a sandbox error is a "file/directory not found".

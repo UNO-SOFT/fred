@@ -58,8 +58,6 @@ func run() int {
 	configPath := fs.String("config", "", "explicit TOML config file (highest precedence)")
 	oneShot := fs.Bool("p", false, "one-shot: run the prompt (args or stdin) and exit")
 	oneShotAlias := fs.Bool("print", false, "same as -p")
-	approveAll := fs.Bool("approve-all", false, "auto-approve every gated tool call")
-	denyAll := fs.Bool("deny-all", false, "auto-deny every gated tool call")
 	resumeID := fs.String("resume", "", "resume the session with this id")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	fs.Usage = usage
@@ -122,16 +120,15 @@ func run() int {
 
 	if !oneShotMode {
 		ui := tui.New(store, res, os.Stdout, true, warnings...)
-		a := agent.New(prov, reg, se, res, ui.Approver())
+		a := agent.New(prov, reg, se, res)
 		ui.SetAgent(a)
 		ui.Run(ctx)
 		return 0
 	}
 
 	// One-shot: no human is present for approvals unless a flag says so, so
-	// gated tools follow the --approve-all / --deny-all flags or
 	// approval.noninteractive (default deny — fail-closed).
-	a := agent.New(prov, reg, se, res, chooseApprover(*approveAll, *denyAll, res))
+	a := agent.New(prov, reg, se, res)
 	return oneShotRun(ctx, a, fs.Args())
 }
 
@@ -196,23 +193,6 @@ func providerConfig(res *config.Resolved) config.ProviderConfig {
 	return pc
 }
 
-// chooseApprover selects the approval gate for a one-shot run (no human
-// present). The flags win; otherwise approval.noninteractive decides
-// (default "deny" — fail-closed).
-func chooseApprover(approveAll, denyAll bool, res *config.Resolved) agent.Approver {
-	switch {
-	case approveAll:
-		return agent.ApproveAll()
-	case denyAll:
-		return agent.DenyAll()
-	default:
-		if res.Cfg.Approval.Noninteractive == "approve" {
-			return agent.ApproveAll()
-		}
-		return agent.DenyAll()
-	}
-}
-
 // usage prints the help text.
 func usage() {
 	fmt.Fprint(os.Stderr, `fred `+version+` — sandboxed terminal coding agent
@@ -224,8 +204,6 @@ Usage:
 Flags:
 `+"  "+flagDefaultLine("config", "TOML config file (highest precedence)")+"\n"+
 		"  "+flagDefaultLine("p, -print", "one-shot: run the prompt (args or stdin) and exit")+"\n"+
-		"  "+flagDefaultLine("approve-all", "auto-approve every gated tool call")+"\n"+
-		"  "+flagDefaultLine("deny-all", "auto-deny every gated tool call")+"\n"+
 		"  "+flagDefaultLine("resume", "resume the session with this id")+"\n"+
 		"  "+flagDefaultLine("version", "print the version and exit")+"\n\n"+
 		`Config precedence: --config file > ./.fred.toml > ~/.config/fred/config.toml (TOML only).

@@ -15,7 +15,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/UNO-SOFT/fred/internal/config"
 	"github.com/UNO-SOFT/fred/internal/provider"
@@ -28,12 +27,6 @@ import (
 // generous for real work and bounds runaway loops.
 const maxRounds = 20
 
-// Approver decides whether a gated tool call may run. It returns the
-// decision and, on denial, an optional note the agent forwards to the model
-// as <tool_call_denied_with_instructions>. A nil Approver denies
-// everything: the gate fails closed.
-type Approver func(ctx context.Context, tc provider.ToolCall) (approved bool, note string)
-
 // Event is one observable step of a turn, for progress display.
 type Event struct {
 	Tool   string // the requested tool name (may be unknown)
@@ -43,41 +36,20 @@ type Event struct {
 
 // Agent is one fred conversation against one provider.
 type Agent struct {
-	prov     provider.Provider
-	reg      *tools.Registry
-	se       *session.Session
-	res      *config.Resolved
-	approver Approver
-	events   func(Event)
+	prov   provider.Provider
+	reg    *tools.Registry
+	se     *session.Session
+	res    *config.Resolved
+	events func(Event)
 }
 
 // New wires an agent over the provider, tool registry and session.
-// approver may be nil; gated tools are then always denied.
-func New(prov provider.Provider, reg *tools.Registry, se *session.Session, res *config.Resolved, approver Approver) *Agent {
-	if approver == nil {
-		approver = func(context.Context, provider.ToolCall) (bool, string) {
-			return false, "no approver is available; gated tools are denied"
-		}
-	}
-	return &Agent{prov: prov, reg: reg, se: se, res: res, approver: approver}
+func New(prov provider.Provider, reg *tools.Registry, se *session.Session, res *config.Resolved) *Agent {
+	return &Agent{prov: prov, reg: reg, se: se, res: res}
 }
 
 // OnEvents sets the progress sink (nil = quiet).
 func (a *Agent) OnEvents(fn func(Event)) { a.events = fn }
-
-// ApproveAll approves every gated call (the --approve-all flag, or a
-// non-interactive run with approval.noninteractive = "approve").
-func ApproveAll() Approver {
-	return func(context.Context, provider.ToolCall) (bool, string) { return true, "" }
-}
-
-// DenyAll denies every gated call (the --deny-all flag, or a
-// non-interactive run without an approver).
-func DenyAll() Approver {
-	return func(context.Context, provider.ToolCall) (bool, string) {
-		return false, "no approver is available for this run; gated tools are denied"
-	}
-}
 
 // Tools returns the registered tools in order (for /tools).
 func (a *Agent) Tools() []tools.Tool { return a.reg.List() }
@@ -148,31 +120,20 @@ func (a *Agent) messages() []provider.Message {
 	return out
 }
 
-// runTool executes one requested tool call, enforcing the gate, and appends
+// runTool executes one requested tool call, and appends
 // the resulting tool message to the session under the call's original id.
 func (a *Agent) runTool(ctx context.Context, tc provider.ToolCall) error {
 	text := a.execute(ctx, tc)
 	return a.se.Append(provider.Message{Role: provider.RoleTool, ToolCallID: tc.ID, Content: text})
 }
 
-// execute applies the gate and runs the tool, returning the result text the
+// execute runs the tool, returning the result text the
 // agent feeds back to the model.
 func (a *Agent) execute(ctx context.Context, tc provider.ToolCall) string {
 	t, ok := a.reg.Get(tc.Name)
 	if !ok {
 		a.emit(Event{Tool: tc.Name, Kind: "unknown", Detail: tc.Arguments})
 		return fmt.Sprintf("<tool_call_error>unknown tool %q</tool_call_error>", tc.Name)
-	}
-	if t.Gate() {
-		approved, note := a.approver(ctx, tc)
-		if !approved {
-			a.emit(Event{Tool: tc.Name, Kind: "denied", Detail: note})
-			note = strings.TrimSpace(note)
-			if note != "" {
-				return "<tool_call_denied_with_instructions>" + note + "</tool_call_denied_with_instructions>"
-			}
-			return "<tool_call_denied>"
-		}
 	}
 	a.emit(Event{Tool: tc.Name, Kind: "call", Detail: tc.Arguments})
 	out, err := t.Run(ctx, tc.Arguments)

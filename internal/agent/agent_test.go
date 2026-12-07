@@ -196,18 +196,10 @@ func TestRun_Denied(t *testing.T) {
 		{Content: "fine"},
 	}}
 	se := newSession(t)
-	var asked int
-	approver := func(ctx context.Context, tc provider.ToolCall) (bool, string) {
-		asked++
-		return false, ""
-	}
-	a := New(prov, reg, se, testRes(t), approver)
+	a := New(prov, reg, se, testRes(t))
 
 	if _, err := a.Run(context.Background(), "rm"); err != nil {
 		t.Fatalf("Run: %v", err)
-	}
-	if asked != 1 {
-		t.Errorf("approver asked %d times, want 1", asked)
 	}
 	if tool.runs != 0 {
 		t.Errorf("gated tool ran %d times after denial, want 0", tool.runs)
@@ -234,10 +226,7 @@ func TestRun_DeniedWithNote(t *testing.T) {
 		{Content: "ok"},
 	}}
 	se := newSession(t)
-	approver := func(ctx context.Context, tc provider.ToolCall) (bool, string) {
-		return false, "use git rm instead"
-	}
-	a := New(prov, reg, se, testRes(t), approver)
+	a := New(prov, reg, se, testRes(t))
 
 	if _, err := a.Run(context.Background(), "rm x"); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -254,27 +243,6 @@ func TestRun_DeniedWithNote(t *testing.T) {
 	}
 }
 
-func TestRun_NilApproverFailsClosed(t *testing.T) {
-	tool := &fakeTool{name: "bash", gate: true, out: "ran"}
-	reg := tools.NewRegistry()
-	if err := reg.Add(tool); err != nil {
-		t.Fatal(err)
-	}
-	prov := &fakeProv{resps: []provider.Response{
-		{ToolCalls: []provider.ToolCall{{ID: "c1", Name: "bash", Arguments: "ls"}}},
-		{Content: "ok"},
-	}}
-	se := newSession(t)
-	a := New(prov, reg, se, testRes(t), nil) // nil approver
-
-	if _, err := a.Run(context.Background(), "ls"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if tool.runs != 0 {
-		t.Errorf("gated tool ran %d times with nil approver, want 0", tool.runs)
-	}
-}
-
 func TestRun_ToolErrorIsData(t *testing.T) {
 	tool := &fakeTool{name: "bash", err: errors.New("exit code: 127\ncommand not found")}
 	reg := tools.NewRegistry()
@@ -286,9 +254,7 @@ func TestRun_ToolErrorIsData(t *testing.T) {
 		{Content: "recovered"},
 	}}
 	se := newSession(t)
-	a := New(prov, reg, se, testRes(t), func(ctx context.Context, tc provider.ToolCall) (bool, string) {
-		return true, ""
-	})
+	a := New(prov, reg, se, testRes(t))
 
 	out, err := a.Run(context.Background(), "frobnicate")
 	if err != nil {

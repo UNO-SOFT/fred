@@ -27,18 +27,16 @@ type MCPTool struct {
 	raw    mcp.Tool
 	server string
 	name   string
-	gate   bool
 }
 
 // NewMCPTools returns one Tool per tool the server advertises.
-func NewMCPTools(server string, list []mcp.Tool, client *mcp.Client, gate bool) []Tool {
+func NewMCPTools(server string, list []mcp.Tool, client *mcp.Client) []Tool {
 	out := make([]Tool, 0, len(list))
 	for _, t := range list {
 		out = append(out, &MCPTool{
 			server: server,
 			raw:    t,
 			name:   MCPName(server, t.Name),
-			gate:   gate,
 			client: client,
 		})
 	}
@@ -57,9 +55,6 @@ func (t *MCPTool) Spec() provider.ToolSpec {
 		Parameters:  t.raw.Parameters,
 	}
 }
-
-// Gate implements Tool.
-func (t *MCPTool) Gate() bool { return t.gate }
 
 // Run implements Tool.
 func (t *MCPTool) Run(ctx context.Context, args string) (string, error) {

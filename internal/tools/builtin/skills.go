@@ -47,7 +47,7 @@ type loadSkillTool struct{ d *Deps }
 
 func (t *loadSkillTool) Spec() provider.ToolSpec {
 	return fileToolSpec("load_skill", "Load a markdown skill by name and return its content as instructions.", map[string]objProp{
-		"name": {Type: "string", Description: "Skill name (the file name without .md; see list_skills)"},
+		"name": {Type: "string", Description: "Skill name (the .md file name without .md, or the subdirectory containing SKILL.md; see list_skills)"},
 	}, []string{"name"})
 }
 

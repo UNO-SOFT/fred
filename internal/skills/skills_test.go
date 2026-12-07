@@ -123,6 +123,97 @@ func TestListAndLoad(t *testing.T) {
 	}
 }
 
+func TestSubdirSkill(t *testing.T) {
+	dir := t.TempDir()
+	writeSkill(t, dir, "top", "# top\n")
+	// Subdir layout: <skill dir>/<name>/SKILL.md.
+	writeSkill(t, filepath.Join(dir, "go"), "SKILL", "# go\n")
+	// A directory without a SKILL.md is not a skill.
+	if err := os.MkdirAll(filepath.Join(dir, "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Skills are only discovered one level deep: a SKILL.md buried in a
+	// deeper hierarchy is not a skill.
+	writeSkill(t, filepath.Join(dir, "deep", "deeper"), "SKILL", "# deeper\n")
+	// A top-level SKILL.md is not a skill (it names nothing).
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A non-SKILL .md file in a subdir is not a skill.
+	if err := os.WriteFile(filepath.Join(dir, "go", "notes.md"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, _ := newStore(t, []string{dir})
+	ctx := context.Background()
+
+	list, err := st.List(ctx)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	got := map[string]string{} // name -> path
+	for _, s := range list {
+		got[s.Name] = s.Path
+	}
+	for _, want := range []string{"top", "go"} {
+		if _, ok := got[want]; !ok {
+			t.Errorf("List missing %q (got %v)", want, got)
+		}
+	}
+	if len(list) != 2 {
+		t.Errorf("List len = %d, want 2 (%v)", len(list), got)
+	}
+	if got["go"] != "go/SKILL.md" {
+		t.Errorf("go path = %q, want go/SKILL.md", got["go"])
+	}
+
+	for name, want := range map[string]string{
+		"top": "# top\n",
+		"go":  "# go\n",
+	} {
+		body, err := st.Load(ctx, name)
+		if err != nil {
+			t.Fatalf("Load %s: %v", name, err)
+		}
+		if body != want {
+			t.Errorf("%s body = %q, want %q", name, body, want)
+		}
+	}
+	// "empty", "deep", "deeper" and "skill" (top-level SKILL.md) must not
+	// load.
+	for _, bad := range []string{"empty", "deep", "deeper", "skill"} {
+		if _, err := st.Load(ctx, bad); err == nil {
+			t.Errorf("Load(%q): expected an error", bad)
+		}
+	}
+}
+
+func TestSubdirSkillShadowsTopLevel(t *testing.T) {
+	dir := t.TempDir()
+	writeSkill(t, dir, "beta", "# beta file\n")
+	writeSkill(t, filepath.Join(dir, "beta"), "SKILL", "# beta subdir\n")
+	// Within one dir the top-level file wins; an earlier dir wins overall.
+	dir2 := t.TempDir()
+	writeSkill(t, filepath.Join(dir2, "beta"), "SKILL", "# beta dir2\n")
+	st, _ := newStore(t, []string{dir, dir2})
+
+	body, err := st.Load(context.Background(), "beta")
+	if err != nil {
+		t.Fatalf("Load beta: %v", err)
+	}
+	if body != "# beta file\n" {
+		t.Errorf("beta body = %q, want the top-level file copy", body)
+	}
+
+	list, err := st.List(context.Background())
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(list) != 1 || list[0].Name != "beta" || list[0].Path != "beta.md" {
+		t.Errorf("List = %#v, want one beta at beta.md", list)
+	}
+}
+
 func TestLoadNotFound(t *testing.T) {
 	dir := t.TempDir()
 	writeSkill(t, dir, "alpha", "# alpha\n")

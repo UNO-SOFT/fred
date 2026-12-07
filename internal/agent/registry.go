@@ -44,7 +44,7 @@ func BuildRegistry(ctx context.Context, res *config.Resolved, runner *sandbox.Ru
 			warnings = append(warnings, fmt.Sprintf("mcp server %q: %v (its tools are unavailable)", srv.Name, err))
 			continue
 		}
-		for _, t := range tools.NewMCPTools(srv.Name, list, client, srv.GateEnabled()) {
+		for _, t := range tools.NewMCPTools(srv.Name, list, client) {
 			if err := reg.Add(t); err != nil {
 				warnings = append(warnings, fmt.Sprintf("mcp server %q: %v", srv.Name, err))
 			}
