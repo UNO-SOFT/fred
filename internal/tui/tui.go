@@ -15,6 +15,7 @@ package tui
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -271,11 +272,21 @@ func (u *UI) turn(ctx context.Context, input string) {
 	}
 }
 
-// eventLine prints one tool-call progress line.
+// eventLine prints one tool-call progress line. Tool arguments are
+// summarized (a file path, a command, a query) rather than dumped; the
+// model's reasoning and narration are shown as [thinking]/[model] lines.
 func (u *UI) eventLine(e agent.Event) {
 	switch e.Kind {
 	case "call":
-		fmt.Fprintf(u.out, "  -> %s %s\n", e.Tool, oneLine(e.Detail))
+		if s := shortDetail(e.Tool, e.Detail); s != "" {
+			fmt.Fprintf(u.out, "  -> %s %s\n", e.Tool, s)
+		} else {
+			fmt.Fprintf(u.out, "  -> %s\n", e.Tool)
+		}
+	case "thinking":
+		fmt.Fprintf(u.out, "  [thinking] %s\n", oneLine(e.Detail))
+	case "message":
+		fmt.Fprintf(u.out, "  [model] %s\n", oneLine(e.Detail))
 	case "compact":
 		fmt.Fprintf(u.out, "  [compact] %s\n", oneLine(e.Detail))
 	case "compacted":
@@ -286,6 +297,81 @@ func (u *UI) eventLine(e agent.Event) {
 		fmt.Fprintf(u.out, "  [error] %s: %s\n", e.Tool, oneLine(e.Detail))
 	case "unknown":
 		fmt.Fprintf(u.out, "  [error] unknown tool %q\n", e.Tool)
+	}
+}
+
+// shortDetail extracts the salient argument of a tool call for the progress
+// line: a path, a command, a query. Write/edit contents are never printed.
+func shortDetail(tool, args string) string {
+	args = strings.TrimSpace(args)
+	if args == "" || args == "{}" {
+		return ""
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(args), &m); err != nil {
+		return oneLine(args)
+	}
+	get := func(keys ...string) string {
+		for _, k := range keys {
+			raw, ok := m[k]
+			if !ok {
+				continue
+			}
+			var s string
+			if json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+		return ""
+	}
+	switch tool {
+	case "bash":
+		return oneLine(get("command"))
+	case "read", "write", "edit", "list":
+		return oneLine(get("path"))
+	case "glob":
+		return oneLine(get("pattern", "path"))
+	case "grep":
+		pat, path := get("pattern"), get("path")
+		if path != "" {
+			return oneLine(pat + " " + path)
+		}
+		return oneLine(pat)
+	case "web_search":
+		return oneLine(get("query"))
+	case "http_fetch":
+		return oneLine(get("url"))
+	case "list_skills":
+		return ""
+	case "load_skill":
+		return oneLine(get("name"))
+	case "task":
+		role, desc := get("subagent"), get("description")
+		if role == "" {
+			role = "worker"
+		}
+		if desc != "" {
+			return oneLine(role + ": " + desc)
+		}
+		return role
+	case "todo_write":
+		var in struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if json.Unmarshal([]byte(args), &in) == nil {
+			return fmt.Sprintf("%d items", len(in.Items))
+		}
+		return ""
+	case "memory_save":
+		return oneLine(get("title"))
+	case "memory_search":
+		return oneLine(get("query"))
+	case "memory_read", "memory_delete", "memory_practice":
+		return oneLine(get("id"))
+	case "memory_link":
+		return oneLine(get("from") + " --" + get("relation") + "--> " + get("to"))
+	default:
+		return oneLine(args)
 	}
 }
 

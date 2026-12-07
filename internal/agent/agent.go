@@ -138,6 +138,14 @@ func (a *Agent) Run(ctx context.Context, input string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("provider: %v", err)
 		}
+		if s := strings.TrimSpace(resp.Reasoning); s != "" {
+			a.emit(Event{Tool: "model", Kind: "thinking", Detail: s})
+		}
+		if len(resp.ToolCalls) > 0 {
+			if s := strings.TrimSpace(resp.Content); s != "" {
+				a.emit(Event{Tool: "model", Kind: "message", Detail: s})
+			}
+		}
 		if len(resp.ToolCalls) == 0 {
 			if err := a.se.Append(provider.Message{Role: provider.RoleAssistant, Content: resp.Content}); err != nil {
 				return "", err

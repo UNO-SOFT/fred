@@ -28,6 +28,7 @@ type anthropicProvider struct {
 type anBlock struct {
 	Type      string          `json:"type"`
 	Text      string          `json:"text,omitempty"`        // type=text
+	Thinking  string          `json:"thinking,omitempty"`    // type=thinking
 	ID        string          `json:"id,omitempty"`          // type=tool_use
 	Name      string          `json:"name,omitempty"`        // type=tool_use
 	ToolUseID string          `json:"tool_use_id,omitempty"` // type=tool_result
@@ -184,6 +185,13 @@ func (p *anthropicProvider) Complete(ctx context.Context, sessionID string, req 
 		switch b.Type {
 		case "text":
 			out.Content += b.Text
+		case "thinking":
+			if s := strings.TrimSpace(b.Thinking); s != "" {
+				if out.Reasoning != "" {
+					out.Reasoning += "\n\n"
+				}
+				out.Reasoning += s
+			}
 		case "tool_use":
 			args := string(b.Input)
 			if strings.TrimSpace(args) == "" {

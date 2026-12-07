@@ -73,6 +73,7 @@ type Request struct {
 // Response is a normalized completion response.
 type Response struct {
 	Content      string
+	Reasoning    string // provider-specific thinking/reasoning text, if any
 	FinishReason string
 	ToolCalls    []ToolCall
 }

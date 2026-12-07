@@ -261,6 +261,61 @@ func TestAnthropicToolResultMergedIntoUserTurn(t *testing.T) {
 	}
 }
 
+// Provider-native thinking is exposed as Response.Reasoning: OpenAI-style
+// reasoning_content/reasoning fields and Anthropic thinking blocks.
+func TestReasoningPassthrough(t *testing.T) {
+	t.Run("openai", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"role":              "assistant",
+						"content":           "answer",
+						"reasoning_content": "step one",
+					},
+					"finish_reason": "stop",
+				}},
+			})
+		}))
+		defer srv.Close()
+		p := newTestProvider(t, "openai", srv.URL)
+		resp, err := p.Complete(context.Background(), "s", Request{Model: "m", Messages: []Message{{Role: RoleUser, Content: "hi"}}})
+		if err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		if resp.Reasoning != "step one" {
+			t.Errorf("Reasoning = %q", resp.Reasoning)
+		}
+	})
+
+	t.Run("anthropic", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content": []map[string]any{
+					{"type": "thinking", "thinking": "step one"},
+					{"type": "thinking", "thinking": "step two"},
+					{"type": "text", "text": "answer"},
+				},
+				"stop_reason": "end_turn",
+			})
+		}))
+		defer srv.Close()
+		p := newTestProvider(t, "anthropic", srv.URL)
+		resp, err := p.Complete(context.Background(), "s", Request{Model: "m", Messages: []Message{{Role: RoleUser, Content: "hi"}}})
+		if err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		if resp.Reasoning != "step one\n\nstep two" {
+			t.Errorf("Reasoning = %q", resp.Reasoning)
+		}
+		if resp.Content != "answer" {
+			t.Errorf("Content = %q", resp.Content)
+		}
+	})
+}
+
 func TestRetryOn500ThenSuccess(t *testing.T) {
 	n := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

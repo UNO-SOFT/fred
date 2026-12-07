@@ -625,6 +625,41 @@ func TestRun_RouterErrorFallsBack(t *testing.T) {
 	}
 }
 
+// The agent surfaces provider reasoning and the model's narration before a
+// tool call as thinking/message events.
+func TestRun_ThinkingEvents(t *testing.T) {
+	prov := &fakeProv{resps: []provider.Response{
+		{
+			Reasoning: "let me inspect the file",
+			Content:   "I will read it now.",
+			ToolCalls: []provider.ToolCall{{ID: "c1", Name: "calc", Arguments: `{}`}},
+		},
+		{Content: "done"},
+	}}
+	reg := tools.NewRegistry()
+	if err := reg.Add(&fakeTool{name: "calc", out: "4"}); err != nil {
+		t.Fatal(err)
+	}
+	a := New(prov, reg, newSession(t), testRes(t))
+	var events []Event
+	a.OnEvents(func(e Event) { events = append(events, e) })
+	if _, err := a.Run(context.Background(), "go"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	var thinking, message bool
+	for _, e := range events {
+		if e.Kind == "thinking" && strings.Contains(e.Detail, "inspect") {
+			thinking = true
+		}
+		if e.Kind == "message" && strings.Contains(e.Detail, "read it") {
+			message = true
+		}
+	}
+	if !thinking || !message {
+		t.Errorf("events = %+v, want thinking and message events", events)
+	}
+}
+
 func TestSystemPrompt(t *testing.T) {
 	res := testRes(t)
 	p := SystemPrompt(res)

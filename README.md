@@ -139,6 +139,12 @@ context size and, when it exceeds 80% of the configured `context_window`
 and the threshold. The estimate is approximate — fred has no tokenizer — and
 `context_window = -1` disables the automatic path.
 
+While a turn runs, the TUI prints compact progress lines: `-> tool` with a
+short argument summary (a path, a command, a query — never file contents or
+write payloads), `[thinking]` for provider reasoning, and `[model]` for the
+model's narration before tool calls. The full tool arguments stay in the
+session file, not on the terminal.
+
 With `[autorouter]` enabled, each turn first asks a small model how hard the
 request is (1–5). Requests below `threshold` (default 3) are answered by
 `model`; harder ones go to the configured provider model. This keeps small

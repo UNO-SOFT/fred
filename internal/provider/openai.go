@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // openaiProvider implements Provider for OpenAI-compatible /chat/completions
@@ -59,8 +60,10 @@ type oaRequest struct {
 type oaResponse struct {
 	Choices []struct {
 		Message struct {
-			Content   string       `json:"content"`
-			ToolCalls []oaToolCall `json:"tool_calls"`
+			Content          string       `json:"content"`
+			ReasoningContent string       `json:"reasoning_content"`
+			Reasoning        string       `json:"reasoning"`
+			ToolCalls        []oaToolCall `json:"tool_calls"`
 		} `json:"message"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
@@ -121,6 +124,10 @@ func (p *openaiProvider) Complete(ctx context.Context, sessionID string, req Req
 	}
 	ch := resp.Choices[0]
 	out := Response{Content: ch.Message.Content, FinishReason: ch.FinishReason}
+	out.Reasoning = strings.TrimSpace(ch.Message.ReasoningContent)
+	if out.Reasoning == "" {
+		out.Reasoning = strings.TrimSpace(ch.Message.Reasoning)
+	}
 	for _, tc := range ch.Message.ToolCalls {
 		out.ToolCalls = append(out.ToolCalls, ToolCall{
 			ID:        tc.ID,

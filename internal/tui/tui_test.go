@@ -532,6 +532,53 @@ func TestMemory_Command(t *testing.T) {
 	}
 }
 
+// Tool call lines show a short summary, never the full write/edit payload.
+func TestShortDetail(t *testing.T) {
+	for _, tc := range []struct {
+		tool, args, want string
+	}{
+		{"read", `{"path":"internal/foo.go"}`, "internal/foo.go"},
+		{"write", `{"path":"a.go","content":"SECRET CONTENT"}`, "a.go"},
+		{"edit", `{"path":"a.go","old":"x","new":"y"}`, "a.go"},
+		{"bash", `{"command":"go test ./..."}`, "go test ./..."},
+		{"grep", `{"pattern":"TODO","path":"internal"}`, "TODO internal"},
+		{"task", `{"subagent":"worker","description":"fix tests","prompt":"SECRET"}`, "worker: fix tests"},
+		{"memory_save", `{"title":"build cmd","content":"SECRET"}`, "build cmd"},
+		{"todo_write", `{"items":[{"text":"a"},{"text":"b"}]}`, "2 items"},
+		{"unknown_tool", `{"a":1}`, `{"a":1}`},
+	} {
+		if got := shortDetail(tc.tool, tc.args); got != tc.want {
+			t.Errorf("shortDetail(%s, %s) = %q, want %q", tc.tool, tc.args, got, tc.want)
+		}
+	}
+	if got := shortDetail("read", "not json"); got != "not json" {
+		t.Errorf("malformed args fallback = %q", got)
+	}
+	if got := shortDetail("read", `{}`); got != "" {
+		t.Errorf("empty args = %q, want empty", got)
+	}
+}
+
+// Thinking and pre-tool narration get their own labelled progress lines.
+func TestEventLine_Thinking(t *testing.T) {
+	u, _ := newTestUI(t)
+	var out strings.Builder
+	u.out = &out
+	u.eventLine(agent.Event{Kind: "thinking", Detail: "weighing\noptions"})
+	u.eventLine(agent.Event{Kind: "message", Detail: "I will read the file."})
+	u.eventLine(agent.Event{Kind: "call", Tool: "bash", Detail: `{"command":"make check"}`})
+	got := out.String()
+	for _, want := range []string{
+		"[thinking] weighing options",
+		"[model] I will read the file.",
+		"-> bash make check",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output %q does not contain %q", got, want)
+		}
+	}
+}
+
 // SetAgent wires the agent into the UI.
 func TestSetAgent_WiresAgent(t *testing.T) {
 	u, _ := newTestUI(t)
