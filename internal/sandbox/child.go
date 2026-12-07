@@ -30,11 +30,12 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/adrg/xdg"
 	"github.com/landlock-lsm/go-landlock/landlock"
 )
 
@@ -45,7 +46,20 @@ import (
 var landlockABI = landlock.V7
 
 // RunMaster runs the sandboxed master constrained to $HOME.
-func RunMaster(p Policy) error {
+//
+// Flags are parsed and the config is loaded BEFORE restricting: the
+// effective config decides which endpoints (models) and MCP servers the
+// master must be able to reach, so those ports have to be known before
+// Landlock becomes sticky. Bare -p / --print remain usable for quick one-shot
+// prompts with the default config.
+func RunMaster(ctx context.Context, p Policy) error {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("cannot determine working directory: %w", err)
+	}
+
+	// Build all file rules first; adding network rules is the last step so
+	// nothing can need a connection after Landlock has been applied.
 	var rules []landlock.Rule
 	u, err := user.Current()
 	if err != nil {
@@ -56,16 +70,41 @@ func RunMaster(p Policy) error {
 		"/etc/profiles",
 		"/bin", "/usr/bin", "/usr/sbin", "/sbin", "/usr/local/bin",
 		"/nix/store", "/nix/var",
+		xdg.ConfigHome, xdg.Home,
 	)
-	rules = append(rules, landlock.RODirs(p.RODirs...).IgnoreIfMissing())
-	p.RWDirs = append(p.RWDirs, os.TempDir())
-	if cwd, _ := os.Getwd(); cwd != "" {
+	p.RWDirs = append(p.RWDirs, os.TempDir(),
+		xdg.BinHome, xdg.CacheHome, xdg.DataHome, xdg.RuntimeDir, xdg.StateHome,
+	)
+	if cwd != "" {
 		p.RWDirs = append(p.RWDirs, cwd)
 	}
-	rules = append(rules, landlock.RWDirs(p.RWDirs...).IgnoreIfMissing())
-	rules = append(rules, landlock.ConnectTCP(443),
-		landlock.ConnectTCP(8090), // FIXME: after config, include the ports
-	)
+
+	b, _ := exec.CommandContext(ctx, "go", "env").Output()
+	for line := range bytes.SplitSeq(b, []byte("\n")) {
+		if k, v, ok := bytes.Cut(line, []byte("=")); ok && len(k) != 0 && len(v) != 0 {
+			if v = bytes.TrimSpace(v); len(v) == 0 {
+				continue
+			}
+			if bytes.HasSuffix(k, []byte("CACHE")) || bytes.Equal(k, []byte("GOBIN")) {
+				p.RWDirs = append(p.RWDirs, string(v))
+			} else if bytes.Equal(k, []byte("GOPATH")) || bytes.Equal(k, []byte("GOTOOLDIR")) || bytes.Equal(k, []byte("GOROOT")) {
+				p.RODirs = append(p.RODirs, string(v))
+			}
+		}
+	}
+
+	slices.Sort(p.RODirs)
+	rules = append(rules, landlock.RODirs(slices.Compact(p.RODirs)...).IgnoreIfMissing())
+	slices.Sort(p.RWDirs)
+	rules = append(rules, landlock.RWDirs(slices.Compact(p.RWDirs)...).IgnoreIfMissing())
+
+	p.TCP = append(p.TCP, 443)
+	slices.Sort(p.TCP)
+	for _, port := range slices.Compact(p.TCP) {
+		if 0 <= port && port <= 65535 {
+			rules = append(rules, landlock.ConnectTCP(uint16(port)))
+		}
+	}
 	if false {
 		rules = append(rules, landlock.ConnectSendUDP(443), landlock.ConnectSendUDP(53))
 	}
@@ -389,8 +428,8 @@ func walk(root *os.Root, dir string, fn func(rel string, fi os.FileInfo) error) 
 	if err != nil {
 		return err
 	}
-	sort.Strings(names)
-	for _, name := range names {
+	slices.Sort(names)
+	for _, name := range slices.Compact(names) {
 		rel := name
 		if dir != "." {
 			rel = dir + "/" + name

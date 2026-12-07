@@ -293,6 +293,55 @@ default = true
 	}
 }
 
+func TestSelectModel(t *testing.T) {
+	writeUserCfg(t, "")
+	cwd := t.TempDir()
+	writeProjectCfg(t, cwd, `
+[providers.local]
+kind = "openai"
+model = "llama3"
+base_url = "http://localhost:11434/v1"
+api_key = "local-key"
+`)
+	res, err := Load(context.Background(), "", cwd)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if res.ProviderName != "local" || res.Provider.Model != "llama3" {
+		t.Fatalf("initial = %s/%s, want local/llama3", res.ProviderName, res.Provider.Model)
+	}
+
+	pc, err := res.SelectModel("llama4")
+	if err != nil {
+		t.Fatalf("SelectModel: %v", err)
+	}
+	// The active view and the named table both carry the new model.
+	if res.Provider.Model != "llama4" || pc.Model != "llama4" {
+		t.Errorf("after switch = %s/%s, want llama4", res.Provider.Model, pc.Model)
+	}
+	if got := res.Cfg.Providers["local"].Model; got != "llama4" {
+		t.Errorf("named table model = %q, want llama4 (so /provider listings agree)", got)
+	}
+	// Everything else is untouched.
+	if res.Provider.Kind != "openai" || res.Provider.BaseURL != "http://localhost:11434/v1" ||
+		res.APIKey != "local-key" || !res.ProviderLocal {
+		t.Errorf("endpoint changed on a model switch: %+v", res.Provider)
+	}
+
+	// Whitespace is trimmed; an empty or blank model is rejected.
+	if _, err := res.SelectModel("  llama5  "); err != nil || res.Provider.Model != "llama5" {
+		t.Errorf("SelectModel(whitespace): %v, model=%s", err, res.Provider.Model)
+	}
+	for _, bad := range []string{"", "   "} {
+		if _, err := res.SelectModel(bad); err == nil {
+			t.Errorf("SelectModel(%q) should reject an empty model", bad)
+		}
+	}
+	if res.Provider.Model != "llama5" {
+		t.Errorf("rejected switch changed the model: %s", res.Provider.Model)
+	}
+}
+
 func TestLoadWithProvider_Unknown(t *testing.T) {
 	writeUserCfg(t, "")
 	cwd := t.TempDir()

@@ -33,6 +33,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,13 +42,14 @@ import (
 
 // Config is the fully merged fred configuration.
 type Config struct {
-	Sandbox    SandboxConfig             `json:"sandbox"`
-	Bash       BashConfig                `json:"bash"`
-	Skills     SkillsConfig              `json:"skills"`
-	MCPServers []MCPServerConfig         `json:"mcp_servers"`
-	Providers  map[string]ProviderConfig `json:"providers"`
-	Provider   ProviderConfig            `json:"provider"` // legacy single [provider] table
-	Web        WebConfig                 `json:"web"`
+	Sandbox        SandboxConfig             `json:"sandbox"`
+	Bash           BashConfig                `json:"bash"`
+	Skills         SkillsConfig              `json:"skills"`
+	MCPServers     []MCPServerConfig         `json:"mcp_servers"`
+	Providers      map[string]ProviderConfig `json:"providers"`
+	Provider       ProviderConfig            `json:"provider"` // legacy single [provider] table
+	Web            WebConfig                 `json:"web"`
+	providerSource string
 }
 
 // ProviderConfig selects and pins the LLM endpoint.
@@ -102,7 +104,7 @@ type MCPServerConfig struct {
 	Args       []string          `json:"args"`
 	ReadRoots  []string          `json:"read_roots"`
 	WriteRoots []string          `json:"write_roots"`
-	TCP        []int             `json:"tcp_ports"`
+	TCP        []uint16          `json:"tcp_ports"`
 	Gate       *bool             `json:"gate"` // nil = gated by default (fail-safe)
 }
 
@@ -134,19 +136,11 @@ type Resolved struct {
 	ProviderName string
 }
 
-// Load reads and merges configuration from the given sources, then selects
-// providerName ("" or "default" selects the default provider).
+// Load reads and merges configuration from the given sources.
 //
 // The order of sources is lowest to highest precedence:
 // user file, project file, explicit file.
-func Load(ctx context.Context, explicit string, cwd string) (*Resolved, error) {
-	return LoadWithProvider(ctx, explicit, cwd, "")
-}
-
-// LoadWithProvider is like Load but starts with a named provider selected.
-// An unknown name is an error rather than silently falling back, so a typo
-// in --provider cannot send a sensitive prompt to a different endpoint.
-func LoadWithProvider(ctx context.Context, explicit, cwd, providerName string) (*Resolved, error) {
+func Load(ctx context.Context, explicit string, cwd string) (*Config, error) {
 	userDir := userConfigDir()
 
 	userMap := map[string]any{}
@@ -164,24 +158,12 @@ func LoadWithProvider(ctx context.Context, explicit, cwd, providerName string) (
 	merged = deepMerge(merged, projectMap)
 	merged = deepMerge(merged, explicitMap)
 
-	// The highest-precedence source that named a provider table wins the banner.
-	providerSource := "default"
-	if hasProvider(userMap) {
-		providerSource = "user config"
-	}
-	if hasProvider(projectMap) {
-		providerSource = "project .fred.toml"
-	}
-	if explicit != "" && hasProvider(explicitMap) {
-		providerSource = "explicit --config"
-	}
-
-	var cfg Config
 	buf, err := json.Marshal(merged)
 	if err != nil {
 		return nil, fmt.Errorf("config: %v", err)
 	}
-	if err := json.Unmarshal(buf, &cfg); err != nil {
+	var cfg Config
+	if err = json.Unmarshal(buf, &cfg); err != nil {
 		return nil, fmt.Errorf("config: %v", err)
 	}
 
@@ -207,18 +189,45 @@ func LoadWithProvider(ctx context.Context, explicit, cwd, providerName string) (
 	if err := validate(&cfg); err != nil {
 		return nil, err
 	}
+
+	providerSource := "default"
+	if hasProvider(userMap) {
+		providerSource = "user config"
+	}
+	if hasProvider(projectMap) {
+		providerSource = "project .fred.toml"
+	}
+	if explicit != "" && hasProvider(explicitMap) {
+		providerSource = "explicit --config"
+	}
+	cfg.providerSource = providerSource
+	return &cfg, nil
+}
+
+func (cfg *Config) Resolve(ctx context.Context, cwd, providerName string) (*Resolved, error) {
 	if providerName == "" {
-		providerName = defaultProviderName(&cfg)
+		providerName = defaultProviderName(cfg)
 	}
 	if _, ok := cfg.Providers[providerName]; !ok {
-		return nil, fmt.Errorf("config: unknown provider %q (available: %s)", providerName, strings.Join(providerNames(&cfg), ", "))
+		return nil, fmt.Errorf("config: unknown provider %q (available: %s)", providerName, strings.Join(providerNames(cfg), ", "))
 	}
-	res, err := resolve(ctx, &cfg, cwd, providerName)
+	res, err := resolve(ctx, cfg, cwd, providerName)
 	if err != nil {
 		return nil, err
 	}
-	res.ProviderSource = providerSource
+	res.ProviderSource = cfg.providerSource
 	return res, nil
+}
+
+// LoadWithProvider is like Load but starts with a named provider selected.
+// An unknown name is an error rather than silently falling back, so a typo
+// in --provider cannot send a sensitive prompt to a different endpoint.
+func LoadWithProvider(ctx context.Context, explicit, cwd, providerName string) (*Resolved, error) {
+	cfg, err := Load(ctx, explicit, cwd)
+	if err != nil {
+		return nil, err
+	}
+	return cfg.Resolve(ctx, cwd, providerName)
 }
 
 func userConfigDir() string {
@@ -619,6 +628,27 @@ func (r *Resolved) SelectProvider(name string) (ProviderConfig, error) {
 	return p, nil
 }
 
+// SelectModel switches the active provider's model name. Only the in-memory
+// configuration is changed: /model does not rewrite the user's config file.
+// The endpoint (kind, base URL, API key) is untouched — only the model sent
+// in each request changes.
+func (r *Resolved) SelectModel(model string) (ProviderConfig, error) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return ProviderConfig{}, fmt.Errorf("config: model name must not be empty")
+	}
+	// Update the named table so /provider round-trips and listings show the
+	// new model, then refresh the active view.
+	cur, ok := r.Cfg.Providers[r.ProviderName]
+	if !ok {
+		return ProviderConfig{}, fmt.Errorf("config: unknown provider %q", r.ProviderName)
+	}
+	cur.Model = model
+	r.Cfg.Providers[r.ProviderName] = cur
+	r.Provider = cur
+	return r.Provider, nil
+}
+
 // IsDefaultProvider reports whether name is the configured default provider.
 func (r *Resolved) IsDefaultProvider(name string) bool {
 	return name == defaultProviderName(&r.Cfg)
@@ -654,4 +684,66 @@ func defaultProviderName(cfg *Config) string {
 		return k
 	}
 	return ""
+}
+
+// masterTCPPorts returns the TCP ports the master must be allowed to
+// connect to: 443 for HTTPS defaults (a provider kind with no base URL),
+// every configured model endpoint's port (including providers selectable
+// later with /provider), and the MCP servers' tcp_ports.
+func (cfg *Config) TCPPorts() []uint16 {
+	ports := map[uint16]bool{443: true} // HTTPS fallback for provider kinds.
+	for _, pc := range cfg.Providers {
+		if port, ok := providerPort(pc.BaseURL); ok {
+			ports[port] = true
+		}
+	}
+	for _, s := range cfg.MCPServers {
+		for _, port := range s.TCP {
+			if port > 0 && port <= 65535 {
+				ports[uint16(port)] = true
+			}
+		}
+	}
+	out := make([]uint16, 0, len(ports))
+	for port := range ports {
+		out = append(out, port)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// providerPort returns the TCP port of an explicit provider base URL. URLs
+// without an explicit port use the scheme default (443 for https, 80 for
+// http); an empty URL is reported as not set, so the caller keeps its own
+// default for that provider kind. Non-HTTP(S) schemes (e.g. unix sockets)
+// need no TCP grant.
+func providerPort(base string) (uint16, bool) {
+	if base == "" {
+		return 0, false
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		return 0, false
+	}
+	_, portStr, _ := net.SplitHostPort(u.Host)
+	if portStr == "" {
+		switch u.Scheme {
+		case "http", "https":
+			portStr = u.Port()
+			if portStr == "" {
+				if u.Scheme == "https" {
+					portStr = "443"
+				} else {
+					portStr = "80"
+				}
+			}
+		default:
+			return 0, false
+		}
+	}
+	port, err := strconv.ParseUint(portStr, 10, 16)
+	if err != nil || port == 0 {
+		return 0, false
+	}
+	return uint16(port), true
 }

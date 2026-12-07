@@ -47,6 +47,12 @@ Several endpoints can be configured under named tables; one is marked
 The `/provider` command in interactive mode lists them and switches between
 them at runtime; `--provider <name>` selects the starting one:
 
+`/model <name>` additionally switches the model used by the active endpoint
+without changing its kind, base URL, or API key. This is handy when one
+endpoint serves several models (a local gateway, an LLM proxy, a compatible
+server). Like `/provider`, it is process-local: the config file is not
+modified. `/model` with no argument shows the active provider and model.
+
 ```toml
 [providers.local]
 kind      = "openai"

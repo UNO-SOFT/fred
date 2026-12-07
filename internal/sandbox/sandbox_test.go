@@ -53,7 +53,7 @@ func TestMain(m *testing.M) {
 func newTestRunner(t *testing.T, cwd string) *Runner {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // hermetic: no user config
-	res, err := config.Load("", cwd)
+	res, err := config.Load(context.Background(), "", cwd)
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
@@ -540,4 +540,59 @@ func ipsToStrings(ips []net.IP) []string {
 		out = append(out, ip.String())
 	}
 	return out
+}
+
+// TestProviderPort checks how model endpoint URLs map to TCP grants.
+func TestProviderPort(t *testing.T) {
+	cases := []struct {
+		base string
+		port uint16
+		ok   bool
+	}{
+		{"http://localhost:8090", 8090, true},
+		{"http://127.0.0.1:11434/v1", 11434, true},
+		{"https://opencode.ai/inference/go/openai/v1", 443, true},
+		{"http://example.com/v1", 80, true},
+		{"unix:///run/model.sock", 0, false},
+		{"", 0, false},
+		{"http://localhost:99999", 0, false},
+	}
+	for _, tc := range cases {
+		port, ok := providerPort(tc.base)
+		if port != tc.port || ok != tc.ok {
+			t.Errorf("providerPort(%q) = %d, %v; want %d, %v", tc.base, port, ok, tc.port, tc.ok)
+		}
+	}
+}
+
+// TestMasterTCPPortsFromConfig checks that the master's network allowlist is
+// derived from the effective config: all configured models (not just the
+// active one) and the MCP servers' TCP ports.
+func TestMasterTCPPortsFromConfig(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // hermetic: no user config
+	cwd := t.TempDir()
+	mustWriteFile(t, filepath.Join(cwd, ".fred.toml"), `
+[providers.local]
+kind = "openai"
+model = "llama3"
+base_url = "http://localhost:8090"
+[providers.cloud]
+kind = "openai"
+model = "gpt-4o"
+base_url = "https://api.openai.com/v1"
+default = true
+[[mcp_servers]]
+name = "docs"
+command = "true"
+tcp_ports = [12345]
+`)
+	res, err := config.Load(context.Background(), "", cwd)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	got := masterTCPPorts(res)
+	want := []uint16{443, 8090, 12345}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("masterTCPPorts = %v, want %v", got, want)
+	}
 }

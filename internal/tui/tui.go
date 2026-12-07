@@ -209,7 +209,7 @@ func (u *UI) command(line string) bool {
 	case "/tools":
 		u.tools()
 	case "/model":
-		u.model()
+		u.model(rest)
 	case "/provider":
 		u.provider(rest)
 	case "/sessions":
@@ -242,7 +242,7 @@ func (u *UI) banner() {
 	for _, w := range u.warnings {
 		fmt.Fprintf(u.out, "  warning     : %s\n", w)
 	}
-	fmt.Fprintf(u.out, "  commands    : /help /tools /model /provider <name> /sessions /resume <id> /clear /exit\n")
+	fmt.Fprintf(u.out, "  commands    : /help /tools /model [name] /provider <name> /sessions /resume <id> /clear /exit\n")
 }
 
 func (u *UI) help() {
@@ -252,7 +252,7 @@ directly in your shell (not sent to the model, not sandboxed — your own
 terminal, your own responsibility).
   /help            this help
   /tools           list the available tools
-  /model           show the active provider and model
+  /model           show the active provider and model; /model <name> switches
   /provider        list configured providers; /provider <name> switches
   /sessions        list recent sessions
   /resume <id>     switch to an existing session
@@ -280,16 +280,31 @@ func (u *UI) tools() {
 	}
 }
 
-func (u *UI) model() {
+func (u *UI) model(arg string) {
 	res := u.res
-	fmt.Fprintf(u.out, "  model  : %s\n", res.Provider.Model)
-	fmt.Fprintf(u.out, "  kind   : %s\n", res.Provider.Kind)
-	if res.Provider.BaseURL != "" {
-		fmt.Fprintf(u.out, "  base url: %s (%s)\n", res.Provider.BaseURL, res.ProviderSource)
+	if arg == "" {
+		fmt.Fprintf(u.out, "  model  : %s\n", res.Provider.Model)
+		fmt.Fprintf(u.out, "  kind   : %s\n", res.Provider.Kind)
+		if res.Provider.BaseURL != "" {
+			fmt.Fprintf(u.out, "  base url: %s (%s)\n", res.Provider.BaseURL, res.ProviderSource)
+		}
+		if res.APIKeyPresent {
+			fmt.Fprintln(u.out, "  api key: present")
+		}
+		fmt.Fprintln(u.out, "  switch:   /model <name>")
+		return
 	}
-	if res.APIKeyPresent {
-		fmt.Fprintln(u.out, "  api key: present")
+	name := strings.Fields(arg)[0]
+	old := res.Provider.Model
+	if name == old {
+		fmt.Fprintf(u.out, "  already using %s\n", name)
+		return
 	}
+	if _, err := res.SelectModel(name); err != nil {
+		fmt.Fprintf(u.out, "  error: %v\n", err)
+		return
+	}
+	fmt.Fprintf(u.out, "  model: %s → %s (%s, %s)\n", old, name, res.Provider.Kind, res.ProviderName)
 }
 
 // provider lists the configured providers, or switches to the named one.

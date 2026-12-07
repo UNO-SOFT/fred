@@ -22,18 +22,13 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"flag"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"os/signal"
 	"strings"
-	"time"
-
-	"github.com/adrg/xdg"
 
 	"github.com/UNO-SOFT/fred/internal/agent"
 	"github.com/UNO-SOFT/fred/internal/config"
@@ -54,38 +49,20 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "__sandbox-run" {
 		os.Exit(sandbox.RunChild())
 	}
-	os.Exit(run())
+	if err := Main(); err != nil {
+		fmt.Fprintf(os.Stderr, "fred: %+v\n", err)
+		os.Exit(1)
+	}
 }
 
-func run() int {
-	ctx := context.Background()
-	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt)
-	defer cancel()
-	p := sandbox.Policy{
-		RODirs: []string{xdg.Home},
-		RWDirs: []string{xdg.BinHome, xdg.RuntimeDir,
-			xdg.CacheHome, xdg.ConfigHome, xdg.DataHome, xdg.StateHome,
-		},
-	}
-	{
-		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		b, _ := exec.CommandContext(ctx, "go", "env").Output()
-		cancel()
-		for line := range bytes.SplitSeq(b, []byte("\n")) {
-			if k, v, ok := bytes.Cut(line, []byte("=")); ok && len(v) != 0 {
-				if bytes.HasSuffix(k, []byte("CACHE")) || bytes.Equal(k, []byte("GOBIN")) {
-					p.RWDirs = append(p.RWDirs, string(v))
-				} else if bytes.Equal(k, []byte("GOROOT")) || bytes.Equal(k, []byte("GOPATH")) {
-					p.RODirs = append(p.RODirs, string(v))
-				}
-			}
-		}
-	}
-	if err := sandbox.RunMaster(p); err != nil {
-		fmt.Fprintf(os.Stderr, "fred: cannot lock master process: %+v", err)
-		return 1
-	}
+func Main() error {
+	// Ctrl-C cancels the current turn (the sandboxed child is killed with
+	// it); the loop then exits.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 
+	// Parse flags and load the config before restricting: the model and MCP
+	// endpoint ports must be known before Landlock becomes sticky.
 	flags := flag.NewFlagSet("fred", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	configPath := flags.String("config", "", "explicit TOML config file (highest precedence)")
@@ -96,54 +73,52 @@ func run() int {
 	showVersion := flags.Bool("version", false, "print the version and exit")
 	flags.Usage = usage
 	if err := flags.Parse(os.Args[1:]); err != nil {
-		return 2
+		return err
 	}
 	if *showVersion {
 		fmt.Println("fred", version)
-		return 0
+		return nil
 	}
-
 	cwd, err := os.Getwd()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "fred: cannot determine working directory: %v\n", err)
-		return 1
+		return fmt.Errorf("determine working directory: %w", err)
 	}
-	res, err := config.LoadWithProvider(ctx, *configPath, cwd, *providerName)
+	cfg, err := config.Load(ctx, *configPath, cwd)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "fred: %v\n", err)
-		return 1
+		return err
+	}
+	if err := sandbox.RunMaster(ctx, sandbox.Policy{
+		RWDirs: []string{cwd},
+		TCP:    cfg.TCPPorts(),
+	}); err != nil {
+		return fmt.Errorf("lock master process: %w", err)
+	}
+
+	res, err := cfg.Resolve(ctx, cwd, *providerName)
+	if err != nil {
+		return fmt.Errorf("resolve: %w", err)
 	}
 
 	prov, err := provider.New(providerConfig(res))
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "fred: %v\n", err)
-		return 1
+		return err
 	}
 	runner, err := sandbox.New(res)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "fred: %v\n", err)
-		return 1
+		return err
 	}
 	store, err := session.NewStore("")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "fred: %v\n", err)
-		return 1
+		return err
 	}
 	se, err := openSession(store, res, *resumeID)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "fred: %v\n", err)
-		return 1
+		return err
 	}
-
-	// Ctrl-C cancels the current turn (the sandboxed child is killed with
-	// it); the loop then exits.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
 
 	reg, warnings, err := agent.BuildRegistry(ctx, res, runner)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "fred: %v\n", err)
-		return 1
+		return err
 	}
 	for _, w := range warnings {
 		fmt.Fprintf(os.Stderr, "fred: %s\n", w)
@@ -169,7 +144,7 @@ func run() int {
 			return nil
 		})
 		ui.Run(ctx)
-		return 0
+		return nil
 	}
 
 	// One-shot: no human is present for approvals unless a flag says so, so
@@ -180,36 +155,29 @@ func run() int {
 
 // oneShotRun executes a single turn and exits: the prompt comes from the
 // argument words, or from all of stdin when no words were given.
-func oneShotRun(ctx context.Context, a *agent.Agent, args []string) int {
+func oneShotRun(ctx context.Context, a *agent.Agent, args []string) error {
 	input := strings.Join(args, " ")
 	if strings.TrimSpace(input) == "" {
 		b, err := io.ReadAll(os.Stdin)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "fred: read stdin: %v\n", err)
-			return 1
+			return fmt.Errorf("read stdin: %w", err)
 		}
 		input = strings.TrimSpace(string(b))
 	}
 	if input == "" {
-		fmt.Fprintln(os.Stderr, "fred: no prompt (pass one as arguments or on stdin)")
-		return 2
+		return fmt.Errorf("no prompt (pass one as arguments or on stdin)")
 	}
 	a.OnEvents(func(e agent.Event) {
 		fmt.Fprintf(os.Stderr, "fred: tool %s (%s): %s\n", e.Tool, e.Kind, oneShotDetail(e))
 	})
 	out, err := a.Run(ctx, input)
 	if err != nil {
-		if ctx.Err() != nil {
-			fmt.Fprintln(os.Stderr, "fred: interrupted")
-		} else {
-			fmt.Fprintf(os.Stderr, "fred: %v\n", err)
-		}
-		return 1
+		return err
 	}
 	if out != "" {
 		fmt.Println(out)
 	}
-	return 0
+	return nil
 }
 
 func oneShotDetail(e agent.Event) string {
@@ -253,8 +221,7 @@ Flags:
 		"  "+flagDefaultLine("p, -print", "one-shot: run the prompt (args or stdin) and exit")+"\n"+
 		"  "+flagDefaultLine("resume", "resume the session with this id")+"\n"+
 		"  "+flagDefaultLine("version", "print the version and exit")+"\n\n"+
-		`Config precedence: --config file > ./.fred.toml > ~/.config/fred/config.toml (TOML only).
-Sessions are stored under ~/.local/share/fred/sessions (or $XDG_DATA_HOME).`)
+		"Config precedence: --config file > ./.fred.toml > ~/.config/fred/config.toml (TOML only).\nSessions are stored under ~/.local/share/fred/sessions (or $XDG_DATA_HOME).")
 }
 
 func flagDefaultLine(name, desc string) string {

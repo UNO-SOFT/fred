@@ -45,9 +45,13 @@ func newTestUI(t *testing.T) (*UI, *fakeProv) {
 // fakeProv is a scripted provider: it returns queued responses in order.
 type fakeProv struct {
 	resps []provider.Response
+	// lastModel records the Model field of the most recent request, so
+	// tests can assert which model a turn was actually sent under.
+	lastModel string
 }
 
 func (f *fakeProv) Complete(ctx context.Context, sessionID string, req provider.Request) (provider.Response, error) {
+	f.lastModel = req.Model
 	if len(f.resps) == 0 {
 		return provider.Response{}, errors.New("fakeProv: no scripted response left")
 	}
@@ -246,5 +250,83 @@ func TestRunLoopLine_Exit(t *testing.T) {
 	}
 	if shellCalled {
 		t.Error("shell ran for /exit")
+	}
+}
+
+// /model with no argument shows the active model and the switch hint.
+func TestModel_Show(t *testing.T) {
+	u, _ := newTestUI(t)
+	var out strings.Builder
+	u.out = &out
+	u.res.Provider.Model = "show-model"
+	u.model("")
+	got := out.String()
+	for _, want := range []string{"show-model", "switch:   /model"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output %q does not contain %q", got, want)
+		}
+	}
+}
+
+// /model <name> switches the in-memory model; a repeat of the same name is a
+// no-op; the endpoint (kind, base URL, key) is untouched.
+func TestModel_Select(t *testing.T) {
+	u, _ := newTestUI(t)
+	var out strings.Builder
+	u.out = &out
+	u.res.Provider.Model = "old-model"
+	u.res.Provider.Kind = "anthropic"
+	u.res.Provider.BaseURL = "http://localhost:8080/v1"
+
+	u.model("new-model")
+	if u.res.Provider.Model != "new-model" {
+		t.Fatalf("model = %q, want new-model", u.res.Provider.Model)
+	}
+	if u.res.Cfg.Providers[u.res.ProviderName].Model != "new-model" {
+		t.Errorf("named table model = %q, want new-model", u.res.Cfg.Providers[u.res.ProviderName].Model)
+	}
+	if u.res.Provider.Kind != "anthropic" || u.res.Provider.BaseURL != "http://localhost:8080/v1" {
+		t.Errorf("endpoint changed on a model switch: %+v", u.res.Provider)
+	}
+	if !strings.Contains(out.String(), "old-model") || !strings.Contains(out.String(), "new-model") {
+		t.Errorf("output = %q, want old and new model", out.String())
+	}
+
+	out.Reset()
+	u.model("new-model")
+	if !strings.Contains(out.String(), "already using") {
+		t.Errorf("output = %q, want already-using notice", out.String())
+	}
+
+	// Whitespace around the argument is trimmed.
+	out.Reset()
+	u.model("  spaced-model  ")
+	if u.res.Provider.Model != "spaced-model" {
+		t.Errorf("model = %q, want spaced-model", u.res.Provider.Model)
+	}
+}
+
+// A model switch must reach the wire: the next turn is sent under the new
+// model name, on the same provider.
+func TestModel_SwitchChangesRequest(t *testing.T) {
+	u, first := newTestUI(t)
+	var out strings.Builder
+	u.out = &out
+
+	u.res.Provider.Model = "first-model"
+	u.model("second-model")
+	if u.res.Provider.Model != "second-model" {
+		t.Fatalf("model = %q, want second-model", u.res.Provider.Model)
+	}
+
+	res, err := u.agent.Run(context.Background(), "hello")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res != "ok" {
+		t.Errorf("response = %q, want ok", res)
+	}
+	if first.lastModel != "second-model" {
+		t.Errorf("request model = %q, want second-model (switch did not reach the wire)", first.lastModel)
 	}
 }

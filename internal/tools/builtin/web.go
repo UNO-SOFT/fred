@@ -127,7 +127,7 @@ func (d *Deps) runHTTP(ctx context.Context, op *sandbox.HTTPOp) (string, error) 
 			port = "80"
 		}
 	}
-	portNum, err := strconv.Atoi(port)
+	portNum, err := strconv.ParseUint(port, 10, 16)
 	if err != nil {
 		return "", fmt.Errorf("http: invalid port %q", port)
 	}
@@ -141,7 +141,7 @@ func (d *Deps) runHTTP(ctx context.Context, op *sandbox.HTTPOp) (string, error) 
 	}
 	op.IPs = ips
 
-	res, err := d.Runner.Execute(ctx, d.Runner.WebPolicy([]int{portNum}), sandbox.Action{
+	res, err := d.Runner.Execute(ctx, d.Runner.WebPolicy([]uint16{uint16(portNum)}), sandbox.Action{
 		Kind: "http",
 		HTTP: *op,
 	})

@@ -123,13 +123,19 @@ discover and load them with `list_skills` / `load_skill`.
 
 ## Commands (interactive mode)
 
-`/help` `/tools` `/model` `/provider [name]` `/sessions` `/resume <id>` `/clear` `/exit`
+`/help` `/tools` `/model [name]` `/provider [name]` `/sessions` `/resume <id>` `/clear` `/exit`
 
 Multiple endpoints can be configured as `[providers.<name>]` tables; one is
 marked `default = true`. In interactive mode, `/provider` lists them and
 `/provider <name>` switches the active endpoint for the rest of the session
 (process-local only — the config file is not modified). `--provider <name>`
 selects the starting endpoint. See [docs/configuration.md](docs/configuration.md).
+
+`/model` shows the active provider and model; `/model <name>` switches the
+model used by the active endpoint (same endpoint, key and base URL — only the
+model in each request changes). This is process-local too: the config file is
+not modified. It is the quickest way to try a different model on an endpoint
+that serves several (e.g. a local gateway or proxy).
 
 In interactive mode you can also start a line with `!` to run a command
 directly in your shell (e.g. `!git diff`). The command runs in your own

@@ -38,7 +38,7 @@ const sandboxErrMarker = "FRED_SANDBOX_ERR:"
 type Policy struct {
 	RODirs []string `json:"ro_dirs"` // read + execute + read_dir directories
 	RWDirs []string `json:"rw_dirs"` // read + write directories
-	TCP    []int    `json:"tcp"`     // TCP ports the child may connect() to
+	TCP    []uint16 `json:"tcp"`     // TCP ports the child may connect() to
 }
 
 // Action is what the sandboxed child does.
@@ -315,7 +315,7 @@ func (r *Runner) BashPolicy() Policy {
 
 // MCPPolicy is the policy for an MCP server: exec + read roots, the server's
 // own read/write roots, and its allowed TCP ports.
-func (r *Runner) MCPPolicy(read, write []string, tcp []int) Policy {
+func (r *Runner) MCPPolicy(read, write []string, tcp []uint16) Policy {
 	ro := append([]string{}, r.res.RuntimeRead...)
 	ro = append(ro, r.res.ExecRoots...)
 	ro = append(ro, r.res.ReadRoots...)
@@ -329,7 +329,7 @@ func (r *Runner) MCPPolicy(read, write []string, tcp []int) Policy {
 // the system certificate directories, e.g. /etc/ssl or the Nix store on
 // NixOS) plus the TCP ports the caller resolved. No file write surface, no
 // exec.
-func (r *Runner) WebPolicy(ports []int) Policy {
+func (r *Runner) WebPolicy(ports []uint16) Policy {
 	return Policy{
 		RODirs: append([]string{}, r.res.RuntimeRead...),
 		TCP:    ports,
