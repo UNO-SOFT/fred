@@ -486,6 +486,28 @@ func TestContext_Disabled(t *testing.T) {
 	}
 }
 
+// /todo prints the session checklist with status marks.
+func TestTodo_Command(t *testing.T) {
+	u, _ := newTestUI(t)
+	var out strings.Builder
+	u.out = &out
+	if err := u.agent.Session().SetTodo([]session.TodoItem{
+		{Text: "done step", Status: "completed"},
+		{Text: "next step", Status: "in_progress"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if u.runLine(context.Background(), "/todo") {
+		t.Error("/todo should not end the loop")
+	}
+	got := out.String()
+	for _, want := range []string{"[x] done step", "[~] next step"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output %q does not contain %q", got, want)
+		}
+	}
+}
+
 // SetAgent wires the agent into the UI.
 func TestSetAgent_WiresAgent(t *testing.T) {
 	u, _ := newTestUI(t)

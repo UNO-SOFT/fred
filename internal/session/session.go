@@ -14,6 +14,7 @@ package session
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -203,6 +204,9 @@ func (s *Store) Open(id string) (*Session, error) {
 	if !sawHeader {
 		return nil, fmt.Errorf("session %s: empty or missing header", id)
 	}
+	if err := se.loadTodo(); err != nil {
+		return nil, err
+	}
 	return se, nil
 }
 
@@ -272,6 +276,13 @@ type Summary struct {
 	Model   string
 }
 
+// TodoItem is one entry of the session's task checklist. Status is
+// "pending", "in_progress" or "completed".
+type TodoItem struct {
+	Text   string `json:"text"`
+	Status string `json:"status"`
+}
+
 // Session is one open conversation.
 type Session struct {
 	Created time.Time
@@ -280,10 +291,101 @@ type Session struct {
 	model   string
 	path    string
 	msgs    []provider.Message
+	todo    []TodoItem
+}
+
+// NewEphemeral returns an in-memory session for a subagent: nothing is
+// written to disk and the id is not resumable.
+func NewEphemeral(model string) *Session {
+	return &Session{
+		Created: time.Now(),
+		ID:      fmt.Sprintf("sub-%d", time.Now().UnixNano()),
+		model:   model,
+	}
 }
 
 // Messages returns the session's messages so far.
 func (se *Session) Messages() []provider.Message { return se.msgs }
+
+// Todo returns the session's task checklist.
+func (se *Session) Todo() []TodoItem { return append([]TodoItem(nil), se.todo...) }
+
+// FormatTodo renders a checklist for the model and the user.
+func FormatTodo(items []TodoItem) string {
+	if len(items) == 0 {
+		return "(no todo items)"
+	}
+	var b strings.Builder
+	for i, it := range items {
+		mark := " "
+		switch it.Status {
+		case "completed":
+			mark = "x"
+		case "in_progress":
+			mark = "~"
+		}
+		fmt.Fprintf(&b, "%d. [%s] %s\n", i+1, mark, it.Text)
+	}
+	return b.String()
+}
+
+// todoPath is the checklist file next to the session file.
+func (se *Session) todoPath() string {
+	return strings.TrimSuffix(se.path, ".jsonl") + ".todo.json"
+}
+
+// SetTodo replaces the task checklist and persists it next to the session
+// (in memory only for an ephemeral session).
+func (se *Session) SetTodo(items []TodoItem) error {
+	if se.path == "" {
+		se.todo = append([]TodoItem(nil), items...)
+		return nil
+	}
+	b, err := json.Marshal(items)
+	if err != nil {
+		return fmt.Errorf("session: encode todo: %v", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(se.path), ".todo-*.json")
+	if err != nil {
+		return fmt.Errorf("session: write todo: %v", err)
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return fmt.Errorf("session: write todo: %v", err)
+	}
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return fmt.Errorf("session: write todo: %v", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("session: write todo: %v", err)
+	}
+	if err := os.Rename(name, se.todoPath()); err != nil {
+		return fmt.Errorf("session: write todo: %v", err)
+	}
+	se.todo = append([]TodoItem(nil), items...)
+	return nil
+}
+
+// loadTodo reads the persisted checklist, if any. A missing file is fine; a
+// corrupt one is an error so the user notices rather than silently losing it.
+func (se *Session) loadTodo() error {
+	b, err := os.ReadFile(se.todoPath())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("session %s: read todo: %v", se.ID, err)
+	}
+	var items []TodoItem
+	if err := json.Unmarshal(b, &items); err != nil {
+		return fmt.Errorf("session %s: corrupt todo: %v", se.ID, err)
+	}
+	se.todo = items
+	return nil
+}
 
 // Model reports the model recorded in the header.
 func (se *Session) Model() string { return se.model }
@@ -313,8 +415,13 @@ func toWire(m provider.Message) wireMessage {
 	return wm
 }
 
-// Append records one message in memory and persists it.
+// Append records one message in memory and persists it (ephemeral sessions
+// keep it in memory only).
 func (se *Session) Append(m provider.Message) error {
+	if se.path == "" {
+		se.msgs = append(se.msgs, m)
+		return nil
+	}
 	b, err := json.Marshal(toWire(m))
 	if err != nil {
 		return fmt.Errorf("session: encode message: %v", err)
@@ -331,10 +438,17 @@ func (se *Session) Append(m provider.Message) error {
 	return nil
 }
 
-// Clear wipes the conversation (the agent starts a fresh context), keeping
-// the same session id.
+// Clear wipes the conversation and the task checklist (the agent starts a
+// fresh context), keeping the same session id.
 func (se *Session) Clear() error {
 	se.msgs = nil
+	se.todo = nil
+	if se.path == "" {
+		return nil
+	}
+	if err := os.Remove(se.todoPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("session: clear todo: %v", err)
+	}
 	return se.writeHeader()
 }
 
@@ -342,6 +456,10 @@ func (se *Session) Clear() error {
 // time and model. It is used for compaction. The rewrite is atomic (temp file
 // + rename), so a crash cannot leave a half-written session.
 func (se *Session) Replace(msgs []provider.Message) error {
+	if se.path == "" {
+		se.msgs = append([]provider.Message(nil), msgs...)
+		return nil
+	}
 	var b strings.Builder
 	h, err := json.Marshal(header{T: "header", ID: se.ID, Created: se.Created, Model: se.model})
 	if err != nil {

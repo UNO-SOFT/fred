@@ -18,6 +18,7 @@ import (
 
 	"github.com/UNO-SOFT/fred/internal/config"
 	"github.com/UNO-SOFT/fred/internal/sandbox"
+	"github.com/UNO-SOFT/fred/internal/session"
 	"github.com/UNO-SOFT/fred/internal/skills"
 	"github.com/UNO-SOFT/fred/internal/tools"
 )
@@ -57,7 +58,7 @@ func newDeps(t *testing.T) *Deps {
 		t.Fatalf("config.LoadWithProvider: %v", err)
 	}
 	runner := sandbox.NewWithBinary(res, childBinary)
-	return &Deps{Res: res, Runner: runner, Store: skills.New(res, runner)}
+	return &Deps{Res: res, Runner: runner, Store: skills.New(res, runner), Session: session.NewEphemeral("test-model")}
 }
 
 func writeFile(t *testing.T, cwd, rel, content string) {
@@ -411,7 +412,37 @@ func TestSpecsAreValidAndUnique(t *testing.T) {
 			t.Errorf("%s: Parameters is not valid JSON: %v", name, err)
 		}
 	}
-	if len(seen) != 11 {
-		t.Errorf("expected 11 built-in tools, got %d", len(seen))
+	if len(seen) != 13 {
+		t.Errorf("expected 13 built-in tools, got %d", len(seen))
+	}
+}
+
+// todo_write replaces the checklist and todo_read returns it; invalid input
+// is rejected without changing the checklist.
+func TestTodoTools(t *testing.T) {
+	d := newDeps(t)
+	out, err := run(t, d, "todo_write", `{"items":[{"text":"write code"},{"text":"test it","status":"in_progress"}]}`)
+	if err != nil {
+		t.Fatalf("todo_write: %v", err)
+	}
+	if !strings.Contains(out, "[~] test it") || !strings.Contains(out, "[ ] write code") {
+		t.Errorf("todo_write out = %q", out)
+	}
+	out, err = run(t, d, "todo_read", `{}`)
+	if err != nil {
+		t.Fatalf("todo_read: %v", err)
+	}
+	if !strings.Contains(out, "write code") || !strings.Contains(out, "test it") {
+		t.Errorf("todo_read out = %q", out)
+	}
+
+	if _, err := run(t, d, "todo_write", `{"items":[{"text":"x","status":"bogus"}]}`); err == nil {
+		t.Error("todo_write accepted an invalid status")
+	}
+	if _, err := run(t, d, "todo_write", `{"items":[{"text":"  "}]}`); err == nil {
+		t.Error("todo_write accepted an empty item")
+	}
+	if got := d.Session.Todo(); len(got) != 2 {
+		t.Errorf("checklist changed after rejected writes: %+v", got)
 	}
 }

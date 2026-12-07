@@ -469,6 +469,108 @@ func TestTranscript_ElidesMiddle(t *testing.T) {
 	}
 }
 
+// The task tool runs a worker subagent with a role prompt and without the
+// delegation or todo tools.
+func TestTaskTool_Worker(t *testing.T) {
+	prov := &fakeProv{resps: []provider.Response{{Content: "work done"}}}
+	reg := tools.NewRegistry()
+	if err := reg.Add(&fakeTool{name: "calc", out: "4"}); err != nil {
+		t.Fatal(err)
+	}
+	res := testRes(t)
+	if err := reg.Add(NewTaskTool(prov, reg, res)); err != nil {
+		t.Fatal(err)
+	}
+	tl, _ := reg.Get("task")
+
+	out, err := tl.Run(context.Background(), `{"subagent":"worker","description":"step one","prompt":"do the work"}`)
+	if err != nil {
+		t.Fatalf("task: %v", err)
+	}
+	if !strings.Contains(out, `<subagent role="worker" description="step one">`) ||
+		!strings.Contains(out, "work done") {
+		t.Errorf("out = %q", out)
+	}
+	if got := prov.last.Messages[0].Content; !strings.Contains(got, "Subagent role: worker") {
+		t.Errorf("system prompt missing the worker role: %q", got)
+	}
+	for _, s := range prov.last.Tools {
+		switch s.Name {
+		case "task", "todo_write", "todo_read":
+			t.Errorf("subagent was offered %q", s.Name)
+		}
+	}
+	// The subagent's user message is the job, not the parent conversation.
+	last := prov.last.Messages[len(prov.last.Messages)-1]
+	if last.Role != provider.RoleUser || last.Content != "do the work" {
+		t.Errorf("subagent first input = %+v", last)
+	}
+}
+
+// Unknown roles and empty prompts are rejected.
+func TestTaskTool_Invalid(t *testing.T) {
+	reg := tools.NewRegistry()
+	if err := reg.Add(NewTaskTool(&fakeProv{}, reg, testRes(t))); err != nil {
+		t.Fatal(err)
+	}
+	tl, _ := reg.Get("task")
+	if _, err := tl.Run(context.Background(), `{"subagent":"bogus","prompt":"x"}`); err == nil {
+		t.Error("unknown subagent accepted")
+	}
+	if _, err := tl.Run(context.Background(), `{"prompt":"  "}`); err == nil {
+		t.Error("empty prompt accepted")
+	}
+}
+
+// A subagent cannot delegate further: the task tool is not in its registry,
+// so a task call comes back as an unknown-tool error.
+func TestTaskTool_NoRecursiveDelegation(t *testing.T) {
+	prov := &fakeProv{resps: []provider.Response{
+		{ToolCalls: []provider.ToolCall{{ID: "c1", Name: "task", Arguments: `{"prompt":"nested"}`}}},
+		{Content: "done"},
+	}}
+	reg := tools.NewRegistry()
+	if err := reg.Add(NewTaskTool(prov, reg, testRes(t))); err != nil {
+		t.Fatal(err)
+	}
+	tl, _ := reg.Get("task")
+	if _, err := tl.Run(context.Background(), `{"prompt":"delegate"}`); err != nil {
+		t.Fatalf("task: %v", err)
+	}
+	var sawErr bool
+	for _, m := range prov.last.Messages {
+		if strings.Contains(m.Content, `unknown tool "task"`) {
+			sawErr = true
+		}
+	}
+	if !sawErr {
+		t.Error("nested task call did not fail as an unknown tool")
+	}
+}
+
+// The planner role gets its own instruction and returns the plan.
+func TestTaskTool_Planner(t *testing.T) {
+	prov := &fakeProv{resps: []provider.Response{{Content: "1. do a\n2. do b"}}}
+	reg := tools.NewRegistry()
+	if err := reg.Add(NewTaskTool(prov, reg, testRes(t))); err != nil {
+		t.Fatal(err)
+	}
+	tl, _ := reg.Get("task")
+	out, err := tl.Run(context.Background(), `{"subagent":"planner","prompt":"plan it"}`)
+	if err != nil {
+		t.Fatalf("task: %v", err)
+	}
+	if !strings.Contains(out, "1. do a") {
+		t.Errorf("out = %q", out)
+	}
+	if !strings.Contains(prov.last.Messages[0].Content, "Subagent role: planner") {
+		t.Error("planner role prompt missing")
+	}
+	if !strings.Contains(prov.last.Messages[0].Content, "Do not implement anything") {
+		t.Error("planner instruction missing")
+	}
+}
+
 func TestSystemPrompt(t *testing.T) {
 	res := testRes(t)
 	p := SystemPrompt(res)
@@ -485,7 +587,7 @@ func TestSystemPrompt(t *testing.T) {
 
 func TestBuildRegistry_BuiltinOnly(t *testing.T) {
 	res := testRes(t)
-	reg, warnings, err := BuildRegistry(context.Background(), res, nil)
+	reg, warnings, err := BuildRegistry(context.Background(), res, nil, nil)
 	if err != nil {
 		t.Fatalf("BuildRegistry: %v", err)
 	}
@@ -493,8 +595,8 @@ func TestBuildRegistry_BuiltinOnly(t *testing.T) {
 		t.Errorf("warnings = %v, want none", warnings)
 	}
 	tools_ := reg.List()
-	if len(tools_) != 11 {
-		t.Errorf("registry has %d tools, want 11", len(tools_))
+	if len(tools_) != 13 {
+		t.Errorf("registry has %d tools, want 13", len(tools_))
 	}
 	seen := map[string]bool{}
 	for _, tl := range tools_ {
@@ -503,6 +605,7 @@ func TestBuildRegistry_BuiltinOnly(t *testing.T) {
 	for _, name := range []string{
 		"read", "write", "edit", "list", "grep", "glob",
 		"bash", "web_search", "http_fetch", "list_skills", "load_skill",
+		"todo_write", "todo_read",
 	} {
 		if !seen[name] {
 			t.Errorf("registry missing built-in tool %q", name)

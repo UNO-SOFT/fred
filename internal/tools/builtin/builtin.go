@@ -16,6 +16,7 @@ import (
 
 	"github.com/UNO-SOFT/fred/internal/config"
 	"github.com/UNO-SOFT/fred/internal/sandbox"
+	"github.com/UNO-SOFT/fred/internal/session"
 	"github.com/UNO-SOFT/fred/internal/skills"
 	"github.com/UNO-SOFT/fred/internal/tools"
 )
@@ -25,6 +26,8 @@ type Deps struct {
 	Res    *config.Resolved
 	Runner *sandbox.Runner
 	Store  *skills.Store
+	// Session backs the todo_write/todo_read tools (nil disables them).
+	Session *session.Session
 }
 
 // All returns fred's built-in tools.
@@ -41,6 +44,8 @@ func All(d *Deps) []tools.Tool {
 		&httpFetchTool{d: d},
 		&listSkillsTool{d: d},
 		&loadSkillTool{d: d},
+		&todoWriteTool{d: d},
+		&todoReadTool{d: d},
 	}
 }
 

@@ -115,8 +115,11 @@ func Main() error {
 		return err
 	}
 
-	reg, warnings, err := agent.BuildRegistry(ctx, res, runner)
+	reg, warnings, err := agent.BuildRegistry(ctx, res, runner, se)
 	if err != nil {
+		return err
+	}
+	if err := reg.Add(agent.NewTaskTool(prov, reg, res)); err != nil {
 		return err
 	}
 	for _, w := range warnings {

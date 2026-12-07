@@ -153,6 +153,82 @@ func TestReplace(t *testing.T) {
 	}
 }
 
+// The task checklist round-trips through disk and is cleared with the
+// conversation.
+func TestTodoRoundTripAndClear(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := NewStore(dir)
+	se, _ := st.Create("m")
+	items := []TodoItem{
+		{Text: "first", Status: "completed"},
+		{Text: "second", Status: "in_progress"},
+	}
+	if err := se.SetTodo(items); err != nil {
+		t.Fatalf("SetTodo: %v", err)
+	}
+	if got := se.Todo(); len(got) != 2 || got[1].Text != "second" {
+		t.Errorf("in-memory todo = %+v", got)
+	}
+
+	se2, err := st.Open(se.ID)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if got := se2.Todo(); len(got) != 2 || got[0].Status != "completed" {
+		t.Errorf("reloaded todo = %+v", got)
+	}
+
+	if err := se.Clear(); err != nil {
+		t.Fatalf("Clear: %v", err)
+	}
+	if got := se.Todo(); len(got) != 0 {
+		t.Errorf("todo after clear = %+v", got)
+	}
+	se3, _ := st.Open(se.ID)
+	if got := se3.Todo(); len(got) != 0 {
+		t.Errorf("reloaded todo after clear = %+v", got)
+	}
+}
+
+// An ephemeral session (a subagent) never touches disk.
+func TestEphemeralSession(t *testing.T) {
+	se := NewEphemeral("m")
+	if err := se.Append(provider.Message{Role: provider.RoleUser, Content: "hi"}); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	if err := se.SetTodo([]TodoItem{{Text: "x", Status: "pending"}}); err != nil {
+		t.Fatalf("SetTodo: %v", err)
+	}
+	if len(se.Messages()) != 1 || len(se.Todo()) != 1 {
+		t.Errorf("ephemeral state = %d messages, %d todos", len(se.Messages()), len(se.Todo()))
+	}
+	if se.ID == "" || !strings.HasPrefix(se.ID, "sub-") {
+		t.Errorf("ephemeral id = %q", se.ID)
+	}
+	if err := se.Replace(nil); err != nil {
+		t.Fatalf("Replace: %v", err)
+	}
+	if len(se.Messages()) != 0 {
+		t.Error("Replace did not clear the ephemeral messages")
+	}
+}
+
+func TestFormatTodo(t *testing.T) {
+	got := FormatTodo([]TodoItem{
+		{Text: "done", Status: "completed"},
+		{Text: "now", Status: "in_progress"},
+		{Text: "later"},
+	})
+	for _, want := range []string{"[x] done", "[~] now", "[ ] later"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("FormatTodo = %q, missing %q", got, want)
+		}
+	}
+	if FormatTodo(nil) != "(no todo items)" {
+		t.Errorf("FormatTodo(nil) = %q", FormatTodo(nil))
+	}
+}
+
 func TestListOrdering(t *testing.T) {
 	dir := t.TempDir()
 	st, _ := NewStore(dir)

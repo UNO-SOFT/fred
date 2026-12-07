@@ -61,6 +61,30 @@ func (r *Registry) Get(name string) (Tool, bool) {
 	return t, ok
 }
 
+// Clone returns an independent copy of the registry.
+func (r *Registry) Clone() *Registry {
+	c := &Registry{byName: make(map[string]Tool, len(r.byName)), order: append([]string(nil), r.order...)}
+	for k, v := range r.byName {
+		c.byName[k] = v
+	}
+	return c
+}
+
+// Remove deletes the named tool, if present.
+func (r *Registry) Remove(name string) {
+	if _, ok := r.byName[name]; !ok {
+		return
+	}
+	delete(r.byName, name)
+	out := r.order[:0]
+	for _, n := range r.order {
+		if n != name {
+			out = append(out, n)
+		}
+	}
+	r.order = out
+}
+
 // List returns the tools in registration order.
 func (r *Registry) List() []Tool {
 	out := make([]Tool, 0, len(r.order))

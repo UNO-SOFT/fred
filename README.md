@@ -107,6 +107,9 @@ Built-in tools (all sandboxed):
 | `http_fetch` | fetch an HTTP(S) URL; redirects returned as data |
 | `list_skills` | list available markdown skills |
 | `load_skill` | load a skill by name as instructions |
+| `todo_write` | replace the mission's task checklist |
+| `todo_read` | read the current task checklist |
+| `task` | delegate one self-contained part of the plan to a subagent |
 
 MCP stdio servers add tools namespaced as `mcp_<server>_<tool>`. See
 [docs/mcp.md](docs/mcp.md).
@@ -116,7 +119,7 @@ discover and load them with `list_skills` / `load_skill`.
 
 ## Commands (interactive mode)
 
-`/help` `/tools` `/model [name]` `/provider [name]` `/sessions` `/resume <id>` `/clear` `/compact [note]` `/exit`
+`/help` `/tools` `/model [name]` `/provider [name]` `/sessions` `/resume <id>` `/clear` `/compact [note]` `/context` `/todo` `/exit`
 
 `/compact` asks the model to summarize the conversation and replaces the
 context with that summary, so a long session can continue without carrying
@@ -147,6 +150,24 @@ the endpoint); `/model <name>` switches the model used by the active endpoint (s
 model in each request changes). This is process-local too: the config file is
 not modified. It is the quickest way to try a different model on an endpoint
 that serves several (e.g. a local gateway or proxy).
+
+### Orchestration
+
+For multi-step work the main agent acts as a commander: it keeps a task
+checklist (`todo_write` / `todo_read`; persisted next to the session file and
+shown with `/todo`) and can delegate self-contained parts of the plan through
+the `task` tool. A `task` starts a subagent with its own ephemeral
+conversation and the same sandboxed tools — except `task` itself (no
+recursive delegation) and the todo tools (the checklist belongs to the
+commander). Three roles are available:
+
+- `planner` — produces a detailed, ordered plan without executing it;
+- `worker` — executes one assigned part and reports what changed;
+- `reviewer` — inspects work and reports problems without editing.
+
+Delegation is optional; small questions and single edits are done directly.
+A subagent does not see the parent conversation, so the prompt it receives
+must be complete.
 
 In interactive mode you can also start a line with `!` to run a command
 directly in your shell (e.g. `!git diff`). The command runs in your own

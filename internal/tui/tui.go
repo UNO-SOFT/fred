@@ -308,6 +308,8 @@ func (u *UI) command(ctx context.Context, line string) bool {
 		u.compactContext(ctx, rest)
 	case "/context":
 		u.context()
+	case "/todo":
+		u.todo()
 	case "/tools":
 		u.tools()
 	case "/model":
@@ -344,7 +346,7 @@ func (u *UI) banner() {
 	for _, w := range u.warnings {
 		fmt.Fprintf(u.out, "  warning     : %s\n", w)
 	}
-	fmt.Fprintf(u.out, "  commands    : /help /tools /model [name] /provider [name] /sessions /resume <id> /clear /compact /context /exit\n")
+	fmt.Fprintf(u.out, "  commands    : /help /tools /model [name] /provider [name] /sessions /resume <id> /clear /compact /context /todo /exit\n")
 }
 
 func (u *UI) help() {
@@ -361,6 +363,7 @@ terminal, your own responsibility).
   /clear           clear the conversation context (same session id)
   /compact [note]  summarize the conversation to shrink the context
   /context         show the estimated context size and compact threshold
+  /todo            show the mission's task checklist
   /exit            leave (alias: /quit)
 !command           run command in the shell (bypasses the agent and sandbox)
 `)
@@ -579,6 +582,16 @@ func (u *UI) context() {
 	if tokens > threshold {
 		fmt.Fprintln(u.out, "  over the threshold; the next turn will compact automatically (or use /compact)")
 	}
+}
+
+// todo shows the mission's task checklist.
+func (u *UI) todo() {
+	items := u.agent.Session().Todo()
+	if len(items) == 0 {
+		fmt.Fprintln(u.out, "  (no todo items)")
+		return
+	}
+	fmt.Fprint(u.out, session.FormatTodo(items))
 }
 
 // oneLine renders a possibly multiline value as a short single line.

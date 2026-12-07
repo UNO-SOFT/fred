@@ -37,16 +37,25 @@ type Event struct {
 
 // Agent is one fred conversation against one provider.
 type Agent struct {
-	prov   provider.Provider
-	reg    *tools.Registry
-	se     *session.Session
-	res    *config.Resolved
-	events func(Event)
+	prov      provider.Provider
+	reg       *tools.Registry
+	se        *session.Session
+	res       *config.Resolved
+	events    func(Event)
+	sysPrompt string // overrides SystemPrompt when non-empty (subagents)
 }
 
 // New wires an agent over the provider, tool registry and session.
 func New(prov provider.Provider, reg *tools.Registry, se *session.Session, res *config.Resolved) *Agent {
 	return &Agent{prov: prov, reg: reg, se: se, res: res}
+}
+
+// NewWithSystemPrompt is New with an explicit system prompt. Subagents use
+// it to get a role-specific instruction on top of the base prompt.
+func NewWithSystemPrompt(prov provider.Provider, reg *tools.Registry, se *session.Session, res *config.Resolved, prompt string) *Agent {
+	a := New(prov, reg, se, res)
+	a.sysPrompt = prompt
+	return a
 }
 
 // OnEvents sets the progress sink (nil = quiet).
@@ -276,8 +285,12 @@ func messageTokens(m provider.Message) int {
 // persisted; regenerated so config changes are always reflected), then the
 // session's persisted messages.
 func (a *Agent) messages() []provider.Message {
+	prompt := a.sysPrompt
+	if prompt == "" {
+		prompt = SystemPrompt(a.res)
+	}
 	out := make([]provider.Message, 0, len(a.se.Messages())+1)
-	out = append(out, provider.Message{Role: provider.RoleSystem, Content: SystemPrompt(a.res)})
+	out = append(out, provider.Message{Role: provider.RoleSystem, Content: prompt})
 	out = append(out, a.se.Messages()...)
 	return out
 }
