@@ -31,8 +31,7 @@ you ──> fred (TUI / one-shot)
 - **Containment by default.** The model can run tools, but each tool runs in a
   child process that has applied Landlock restrictions to itself before doing
   anything. If Landlock is unavailable or cannot be enforced, the call fails —
-  fred never runs a tool unsandboxed (the explicit `insecure` opt-in is the
-  only exception, and it is development-only).
+  fred never runs a tool unsandboxed.
 - **A human in the loop.** `write`, `edit`, `bash`, `web_search`,
   `http_fetch` and all MCP tools are gated: they pause and ask. Read-only
   tools (`read`, `list`, `grep`, `glob`, `list_skills`, `load_skill`) do not.

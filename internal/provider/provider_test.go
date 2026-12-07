@@ -354,5 +354,5 @@ func TestContextCancelledStopsRetry(t *testing.T) {
 	if time.Since(start) > 2*retryBackoff {
 		t.Errorf("took too long; context should short-circuit retries (%v)", time.Since(start))
 	}
-	_ = fmt.Sprintf("") // keep fmt import used if assertions change
+	_ = fmt.Sprintf // keep fmt import used if assertions change
 }

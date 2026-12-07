@@ -18,7 +18,7 @@
 package config
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"net"
 	"net/url"
@@ -32,13 +32,13 @@ import (
 
 // Config is the fully merged fred configuration.
 type Config struct {
-	Provider   ProviderConfig    `json:"provider"`
 	Approval   ApprovalConfig    `json:"approval"`
 	Sandbox    SandboxConfig     `json:"sandbox"`
 	Bash       BashConfig        `json:"bash"`
-	Web        WebConfig         `json:"web"`
 	Skills     SkillsConfig      `json:"skills"`
 	MCPServers []MCPServerConfig `json:"mcp_servers"`
+	Provider   ProviderConfig    `json:"provider"`
+	Web        WebConfig         `json:"web"`
 }
 
 // ProviderConfig selects and pins the LLM endpoint.
@@ -71,9 +71,6 @@ type SandboxConfig struct {
 	// RuntimeReadRoots is extra read-only runtime directories for sandboxed
 	// children (e.g. locale or certificate directories).
 	RuntimeReadRoots []string `json:"runtime_read_roots"`
-	// Insecure disables Landlock enforcement. It is a development-only
-	// escape hatch and must never be used for real work.
-	Insecure bool `json:"insecure"`
 }
 
 type BashConfig struct {
@@ -82,8 +79,8 @@ type BashConfig struct {
 }
 
 type WebConfig struct {
-	FetchMaxBytes    int    `json:"fetch_max_bytes"`
 	FetchTimeout     string `json:"fetch_timeout"`
+	FetchMaxBytes    int    `json:"fetch_max_bytes"`
 	SearchMaxResults int    `json:"search_max_results"`
 }
 
@@ -95,14 +92,14 @@ type SkillsConfig struct {
 
 // MCPServerConfig describes one stdio MCP server.
 type MCPServerConfig struct {
+	Env        map[string]string `json:"env"`
+	Gate       *bool             `json:"gate,omitempty"` // unset = gated (see GateEnabled)
 	Name       string            `json:"name"`
 	Command    string            `json:"command"`
 	Args       []string          `json:"args"`
-	Env        map[string]string `json:"env"`
 	ReadRoots  []string          `json:"read_roots"`
 	WriteRoots []string          `json:"write_roots"`
 	TCP        []int             `json:"tcp_ports"`
-	Gate       *bool             `json:"gate,omitempty"` // unset = gated (see GateEnabled)
 }
 
 // GateEnabled reports whether the server's tools are gated (require a human
@@ -115,9 +112,12 @@ func (m MCPServerConfig) GateEnabled() bool {
 
 // Resolved is the validated, absolute-path form of Config used at runtime.
 type Resolved struct {
-	Cfg      Config
-	Cwd      string
-	Provider ProviderConfig
+	Cwd    string
+	APIKey string
+
+	// Provider banner / locality (for the startup banner and fail-closed).
+	ProviderURL    string
+	ProviderSource string // "explicit --config", "project .fred.toml", "user config", or "default"
 
 	ReadRoots   []string // absolute, deduped
 	WriteRoots  []string // absolute, deduped
@@ -125,15 +125,14 @@ type Resolved struct {
 	RuntimeRead []string // absolute, deduped (read-only system dirs)
 	SkillDirs   []string // absolute, deduped
 
+	Cfg      Config
+	Provider ProviderConfig
+
 	BashTimeout   time.Duration
 	WebTimeout    time.Duration
-	APIKey        string
 	APIKeyPresent bool
 
-	// Provider banner / locality (for the startup banner and fail-closed).
-	ProviderURL    string
-	ProviderLocal  bool
-	ProviderSource string // "explicit --config", "project .fred.toml", "user config", or "default"
+	ProviderLocal bool
 }
 
 // Load reads and merges configuration from the given sources.

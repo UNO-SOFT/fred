@@ -29,14 +29,14 @@ type anBlock struct {
 	Text      string          `json:"text,omitempty"`        // type=text
 	ID        string          `json:"id,omitempty"`          // type=tool_use
 	Name      string          `json:"name,omitempty"`        // type=tool_use
-	Input     json.RawMessage `json:"input,omitempty"`       // type=tool_use
 	ToolUseID string          `json:"tool_use_id,omitempty"` // type=tool_result
 	Content   string          `json:"content,omitempty"`     // type=tool_result
+	Input     json.RawMessage `json:"input,omitempty"`       // type=tool_use
 }
 
 type anMessage struct {
-	Role    string `json:"role"`
 	Content any    `json:"content"` // string or []anBlock
+	Role    string `json:"role"`
 }
 
 type anTool struct {
@@ -47,15 +47,15 @@ type anTool struct {
 
 type anRequest struct {
 	Model     string      `json:"model"`
-	MaxTokens int         `json:"max_tokens"`
 	System    string      `json:"system,omitempty"`
 	Messages  []anMessage `json:"messages"`
 	Tools     []anTool    `json:"tools,omitempty"`
+	MaxTokens int         `json:"max_tokens"`
 }
 
 type anResponse struct {
-	Content    []anBlock `json:"content"`
 	StopReason string    `json:"stop_reason"`
+	Content    []anBlock `json:"content"`
 }
 
 // Name reports the provider kind.

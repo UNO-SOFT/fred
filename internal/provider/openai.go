@@ -22,8 +22,8 @@ type openaiProvider struct {
 type oaMessage struct {
 	Role       string       `json:"role"`
 	Content    string       `json:"content"`
-	ToolCalls  []oaToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string       `json:"tool_call_id,omitempty"`
+	ToolCalls  []oaToolCall `json:"tool_calls,omitempty"`
 }
 
 type oaToolCall struct {

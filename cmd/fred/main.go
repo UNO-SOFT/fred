@@ -60,7 +60,6 @@ func run() int {
 	oneShotAlias := fs.Bool("print", false, "same as -p")
 	approveAll := fs.Bool("approve-all", false, "auto-approve every gated tool call")
 	denyAll := fs.Bool("deny-all", false, "auto-deny every gated tool call")
-	insecure := fs.Bool("insecure", false, "disable Landlock enforcement (DANGEROUS, development only)")
 	resumeID := fs.String("resume", "", "resume the session with this id")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	fs.Usage = usage
@@ -88,7 +87,7 @@ func run() int {
 		fmt.Fprintf(os.Stderr, "fred: %v\n", err)
 		return 1
 	}
-	runner, err := sandbox.New(res, *insecure || res.Cfg.Sandbox.Insecure)
+	runner, err := sandbox.New(res)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fred: %v\n", err)
 		return 1
@@ -227,7 +226,6 @@ Flags:
 		"  "+flagDefaultLine("p, -print", "one-shot: run the prompt (args or stdin) and exit")+"\n"+
 		"  "+flagDefaultLine("approve-all", "auto-approve every gated tool call")+"\n"+
 		"  "+flagDefaultLine("deny-all", "auto-deny every gated tool call")+"\n"+
-		"  "+flagDefaultLine("insecure", "disable Landlock enforcement (DANGEROUS)")+"\n"+
 		"  "+flagDefaultLine("resume", "resume the session with this id")+"\n"+
 		"  "+flagDefaultLine("version", "print the version and exit")+"\n\n"+
 		`Config precedence: --config file > ./.fred.toml > ~/.config/fred/config.toml (TOML only).

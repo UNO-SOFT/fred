@@ -12,8 +12,7 @@
 // constrained.
 //
 // Enforcement is fail-closed: if Landlock is unavailable or the policy
-// cannot be honored, the child refuses to run (unless the explicit
-// "insecure" opt-in is set). File tools are additionally contained by
+// cannot be honored, the child refuses to run. File tools are additionally contained by
 // os.Root, which rejects absolute paths, ".." traversal and symlink
 // escape at the syscall level.
 package sandbox
@@ -21,7 +20,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"os"
 	"os/exec"
@@ -56,12 +55,12 @@ type FileOp struct {
 	Op      string `json:"op"` // read | write | edit | list | grep | glob
 	Root    string `json:"root"`
 	Path    string `json:"path,omitempty"`
-	Data    string `json:"data,omitempty"` // write: new content (carried via stdin)
-	Old     string `json:"old,omitempty"`  // edit: old string
-	New     string `json:"new,omitempty"`  // edit: replacement
-	ReplAll bool   `json:"replace_all,omitempty"`
+	Data    string `json:"data,omitempty"`    // write: new content (carried via stdin)
+	Old     string `json:"old,omitempty"`     // edit: old string
+	New     string `json:"new,omitempty"`     // edit: replacement
 	Pattern string `json:"pattern,omitempty"` // grep: line regex, glob: glob pattern
 	Max     int    `json:"max,omitempty"`     // cap on result entries / output bytes
+	ReplAll bool   `json:"replace_all,omitempty"`
 }
 
 // ExecOp is a command execution inside the sandbox.
@@ -80,59 +79,54 @@ type ExecOp struct {
 // therefore dials only the pre-resolved IPs. Redirects are not followed:
 // a 3xx is returned to the caller as data.
 type HTTPOp struct {
+	Header   map[string]string `json:"header,omitempty"`
 	Method   string            `json:"method"` // GET | POST | PUT | DELETE
 	URL      string            `json:"url"`
 	Body     string            `json:"body,omitempty"`
-	Header   map[string]string `json:"header,omitempty"`
-	MaxBytes int               `json:"max_bytes,omitempty"`
 	Timeout  string            `json:"timeout,omitempty"`
 	IPs      []string          `json:"ips,omitempty"` // pre-resolved by the parent
+	MaxBytes int               `json:"max_bytes,omitempty"`
 }
 
 // spec is the JSON passed to the child via the FRED_SANDBOX_SPEC env var.
 type spec struct {
-	Policy   Policy `json:"policy"`
-	Action   Action `json:"action"`
-	Insecure bool   `json:"insecure"`
+	Policy Policy `json:"policy"`
+	Action Action `json:"action"`
 }
 
 // Result is the outcome of a sandboxed tool call.
 type Result struct {
+	Err      error  // non-nil only for a sandbox-level failure
 	Output   string // file-op result, or exec stdout
 	Stderr   string // exec stderr
 	ExitCode int    // exec: the command's exit code; file-op: 0 on success
-	Err      error  // non-nil only for a sandbox-level failure
 }
 
 // Runner executes Actions in fresh sandboxed children.
 type Runner struct {
-	self     string
-	insecure bool
-	res      *config.Resolved
+	res  *config.Resolved
+	self string
 }
 
 // New returns a Runner that uses the running fred binary as its child.
-func New(res *config.Resolved, insecure bool) (*Runner, error) {
+func New(res *config.Resolved) (*Runner, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("sandbox: cannot locate fred binary: %v", err)
 	}
-	return &Runner{self: self, insecure: insecure, res: res}, nil
+	return &Runner{self: self, res: res}, nil
 }
 
 // NewWithBinary returns a Runner that uses the given binary as its child.
 // It exists for tests, which need the real fred binary rather than the
 // test binary.
-func NewWithBinary(res *config.Resolved, insecure bool, self string) *Runner {
-	return &Runner{self: self, insecure: insecure, res: res}
+func NewWithBinary(res *config.Resolved, self string) *Runner {
+	return &Runner{self: self, res: res}
 }
-
-// Insecure reports whether Landlock enforcement is disabled.
-func (r *Runner) Insecure() bool { return r.insecure }
 
 // specJSON serializes a spec for the child.
 func (r *Runner) specJSON(pol Policy, act Action) (string, error) {
-	b, err := json.Marshal(spec{Policy: pol, Action: act, Insecure: r.insecure})
+	b, err := json.Marshal(spec{Policy: pol, Action: act})
 	if err != nil {
 		return "", err
 	}

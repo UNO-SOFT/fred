@@ -6,7 +6,7 @@ package sandbox
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net"
@@ -50,14 +50,14 @@ func TestMain(m *testing.M) {
 
 // newTestRunner builds a Runner over the given working directory using the
 // default (unpinned) configuration.
-func newTestRunner(t *testing.T, cwd string, insecure bool) *Runner {
+func newTestRunner(t *testing.T, cwd string) *Runner {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // hermetic: no user config
 	res, err := config.Load("", cwd)
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
-	return NewWithBinary(res, insecure, childBinary)
+	return NewWithBinary(res, childBinary)
 }
 
 func mustWriteFile(t *testing.T, path, content string) {
@@ -74,7 +74,7 @@ func mustWriteFile(t *testing.T, path, content string) {
 func TestFileRead(t *testing.T) {
 	cwd := t.TempDir()
 	mustWriteFile(t, filepath.Join(cwd, "hello.txt"), "hello world\n")
-	r := newTestRunner(t, cwd, false)
+	r := newTestRunner(t, cwd)
 
 	res, err := r.Execute(context.Background(), r.FilePolicy(false), Action{
 		Kind: "file",
@@ -100,7 +100,7 @@ func TestFileReadRejectsEscape(t *testing.T) {
 	if err := os.Symlink(filepath.Join(sib, "secret.txt"), link); err != nil {
 		t.Skipf("cannot create symlink: %v", err)
 	}
-	r := newTestRunner(t, cwd, false)
+	r := newTestRunner(t, cwd)
 
 	cases := []string{"../secret.txt", sib + "/secret.txt", "/etc/hostname", "escape-link"}
 	for _, p := range cases {
@@ -118,7 +118,7 @@ func TestFileReadRejectsEscape(t *testing.T) {
 // modes.
 func TestFileWriteAndEdit(t *testing.T) {
 	cwd := t.TempDir()
-	r := newTestRunner(t, cwd, false)
+	r := newTestRunner(t, cwd)
 
 	// write
 	res, err := r.Execute(context.Background(), r.FilePolicy(true), Action{
@@ -180,7 +180,7 @@ func TestFileListGrepGlob(t *testing.T) {
 	mustWriteFile(t, filepath.Join(cwd, "a.go"), "package main\nfunc hello() {}\n")
 	mustWriteFile(t, filepath.Join(cwd, "b.txt"), "hello there\n")
 	mustWriteFile(t, filepath.Join(cwd, "sub", "c.go"), "package x\nhello world\n")
-	r := newTestRunner(t, cwd, false)
+	r := newTestRunner(t, cwd)
 
 	// list
 	res, err := r.Execute(context.Background(), r.FilePolicy(false), Action{
@@ -220,7 +220,7 @@ func TestFileListGrepGlob(t *testing.T) {
 func TestExecAllowed(t *testing.T) {
 	cwd := t.TempDir()
 	mustWriteFile(t, filepath.Join(cwd, "hello.txt"), "hello exec\n")
-	r := newTestRunner(t, cwd, false)
+	r := newTestRunner(t, cwd)
 
 	res, err := r.Execute(context.Background(), r.BashPolicy(), Action{
 		Kind: "exec",
@@ -241,7 +241,7 @@ func TestExecAllowed(t *testing.T) {
 // data (ExitCode), not as a sandbox error.
 func TestExecExitCodeIsData(t *testing.T) {
 	cwd := t.TempDir()
-	r := newTestRunner(t, cwd, false)
+	r := newTestRunner(t, cwd)
 
 	res, err := r.Execute(context.Background(), r.BashPolicy(), Action{
 		Kind: "exec",
@@ -264,7 +264,7 @@ func TestExecReadDeniedOutside(t *testing.T) {
 	cwd := t.TempDir()
 	sib := t.TempDir()
 	mustWriteFile(t, filepath.Join(sib, "secret.txt"), "secret\n")
-	r := newTestRunner(t, cwd, false)
+	r := newTestRunner(t, cwd)
 
 	res, err := r.Execute(context.Background(), r.BashPolicy(), Action{
 		Kind: "exec",
@@ -286,7 +286,7 @@ func TestExecReadDeniedOutside(t *testing.T) {
 func TestExecWriteDeniedOutside(t *testing.T) {
 	cwd := t.TempDir()
 	sib := t.TempDir()
-	r := newTestRunner(t, cwd, false)
+	r := newTestRunner(t, cwd)
 
 	_, err := r.Execute(context.Background(), r.BashPolicy(), Action{
 		Kind: "exec",
@@ -324,7 +324,7 @@ func TestExecBinaryDeniedOutside(t *testing.T) {
 	}
 	// Dynamic binaries need the interpreter; use the real binary path form
 	// via env to avoid a copy of the loader. Fallback: still expect denial.
-	r := newTestRunner(t, cwd, false)
+	r := newTestRunner(t, cwd)
 
 	res, err := r.Execute(context.Background(), r.BashPolicy(), Action{
 		Kind: "exec",
@@ -345,7 +345,7 @@ func TestExecBinaryDeniedOutside(t *testing.T) {
 // exit 127) is classified as a sandbox error by the parent.
 func TestExecMissingCommand(t *testing.T) {
 	cwd := t.TempDir()
-	r := newTestRunner(t, cwd, false)
+	r := newTestRunner(t, cwd)
 
 	_, err := r.Execute(context.Background(), r.BashPolicy(), Action{
 		Kind: "exec",
@@ -362,7 +362,7 @@ func TestExecMissingCommand(t *testing.T) {
 // TestExecEnvOverride checks that spec env overrides reach the command.
 func TestExecEnvOverride(t *testing.T) {
 	cwd := t.TempDir()
-	r := newTestRunner(t, cwd, false)
+	r := newTestRunner(t, cwd)
 
 	res, err := r.Execute(context.Background(), r.BashPolicy(), Action{
 		Kind: "exec",
@@ -385,7 +385,7 @@ func TestExecEnvOverride(t *testing.T) {
 // parent's memory: stdout is captured up to the cap and the marker is set.
 func TestExecOutputCapped(t *testing.T) {
 	cwd := t.TempDir()
-	r := newTestRunner(t, cwd, false)
+	r := newTestRunner(t, cwd)
 
 	// ~20 MiB of output, well over the 16 MiB capture cap.
 	res, err := r.Execute(context.Background(), r.BashPolicy(), Action{
@@ -406,34 +406,11 @@ func TestExecOutputCapped(t *testing.T) {
 	}
 }
 
-// TestInsecureModeBypassesLandlock proves the explicit opt-in differential:
-// with insecure=true the same call that Landlock denied succeeds.
-func TestInsecureModeBypassesLandlock(t *testing.T) {
-	cwd := t.TempDir()
-	sib := t.TempDir()
-	mustWriteFile(t, filepath.Join(sib, "secret.txt"), "secret\n")
-	r := newTestRunner(t, cwd, true) // insecure
-	if !r.Insecure() {
-		t.Fatal("Insecure() = false")
-	}
-
-	res, err := r.Execute(context.Background(), r.BashPolicy(), Action{
-		Kind: "exec",
-		Exec: ExecOp{Command: "cat", Args: []string{filepath.Join(sib, "secret.txt")}, Dir: cwd},
-	})
-	if err != nil {
-		t.Fatalf("insecure exec: %v (stderr: %s)", err, res.Stderr)
-	}
-	if res.Output != "secret\n" {
-		t.Errorf("output = %q", res.Output)
-	}
-}
-
 // TestMCPSpawn checks the long-running child path: the child enforces the
 // policy and execs the server, which the parent then drives over pipes.
 func TestMCPSpawn(t *testing.T) {
 	cwd := t.TempDir()
-	r := newTestRunner(t, cwd, false)
+	r := newTestRunner(t, cwd)
 
 	cmd, errb, err := r.SpawnCmd(context.Background(), r.BashPolicy(), Action{
 		Kind: "exec",
@@ -492,7 +469,7 @@ func TestHTTPFetch(t *testing.T) {
 	}
 
 	cwd := t.TempDir()
-	r := newTestRunner(t, cwd, false)
+	r := newTestRunner(t, cwd)
 	res, err := r.Execute(context.Background(), r.WebPolicy([]int{port}), Action{
 		Kind: "http",
 		HTTP: HTTPOp{
@@ -545,7 +522,7 @@ func TestHTTPPortDenied(t *testing.T) {
 	}
 
 	cwd := t.TempDir()
-	r := newTestRunner(t, cwd, false)
+	r := newTestRunner(t, cwd)
 	// Policy grants only port A; the request targets B.
 	_, err = r.Execute(context.Background(), r.WebPolicy([]int{portAi}), Action{
 		Kind: "http",

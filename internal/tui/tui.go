@@ -32,13 +32,13 @@ const version = "0.1.0"
 
 // UI is one interactive session.
 type UI struct {
+	out      io.Writer
 	agent    *agent.Agent
 	store    *session.Store
 	res      *config.Resolved
 	in       *bufio.Scanner
-	out      io.Writer
-	tty      bool
 	warnings []string
+	tty      bool
 }
 
 // New returns a UI reading from stdin and writing to out. warnings (e.g. an
@@ -189,11 +189,7 @@ func (u *UI) banner() {
 	}
 	fmt.Fprintf(u.out, "  model       : %s\n", prov.Model)
 	fmt.Fprintf(u.out, "  session     : %s\n", u.agent.Session().ID)
-	if res.Cfg.Sandbox.Insecure {
-		fmt.Fprintf(u.out, "  sandbox     : INSECURE — Landlock enforcement is disabled; nothing is contained\n")
-	} else {
-		fmt.Fprintf(u.out, "  sandbox     : Landlock enforced per tool call; file tools contained by os.Root\n")
-	}
+	fmt.Fprintf(u.out, "  sandbox     : Landlock enforced per tool call; file tools contained by os.Root\n")
 	for _, w := range u.warnings {
 		fmt.Fprintf(u.out, "  warning     : %s\n", w)
 	}
@@ -215,8 +211,8 @@ ask for approval before they run.`)
 
 func (u *UI) tools() {
 	type info struct {
-		gate bool
 		desc string
+		gate bool
 	}
 	byName := map[string]info{}
 	names := []string{}

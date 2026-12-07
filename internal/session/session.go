@@ -274,12 +274,12 @@ type Summary struct {
 
 // Session is one open conversation.
 type Session struct {
+	Created time.Time
 	store   *Store
 	ID      string
-	Created time.Time
 	model   string
-	msgs    []provider.Message
 	path    string
+	msgs    []provider.Message
 }
 
 // Messages returns the session's messages so far.

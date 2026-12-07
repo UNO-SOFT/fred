@@ -56,7 +56,7 @@ func newDeps(t *testing.T) *Deps {
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
-	runner := sandbox.NewWithBinary(res, false, childBinary)
+	runner := sandbox.NewWithBinary(res, childBinary)
 	return &Deps{Res: res, Runner: runner, Store: skills.New(res, runner)}
 }
 

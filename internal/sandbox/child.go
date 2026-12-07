@@ -11,15 +11,14 @@
 //  3. either performs a rooted file operation via os.Root, or execs the
 //     requested command (bash tool, MCP server) inside the policy.
 //
-// It never runs without enforcement unless the spec carries the explicit
-// "insecure" opt-in.
+// It never runs without enforcement.
 package sandbox
 
 import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net"
@@ -57,10 +56,8 @@ func RunChild() int {
 		return fail(2, fmt.Sprintf("parse sandbox spec: %v", err))
 	}
 
-	if !sp.Insecure {
-		if err := applyLandlock(sp.Policy); err != nil {
-			return fail(3, fmt.Sprintf("landlock enforcement failed (fail-closed, refusing to run unsandboxed): %v", err))
-		}
+	if err := applyLandlock(sp.Policy); err != nil {
+		return fail(3, fmt.Sprintf("landlock enforcement failed (fail-closed, refusing to run unsandboxed): %v", err))
 	}
 
 	switch sp.Action.Kind {

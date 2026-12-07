@@ -153,9 +153,9 @@ func (d *Deps) runHTTP(ctx context.Context, op *sandbox.HTTPOp) (string, error) 
 
 // httpResult is the sandboxed HTTP child's JSON result.
 type httpResult struct {
-	Status int               `json:"status"`
 	Header map[string]string `json:"header"`
 	Body   string            `json:"body"`
+	Status int               `json:"status"`
 }
 
 // ddg is the subset of the DuckDuckGo Instant Answer JSON used here.

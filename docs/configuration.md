@@ -58,7 +58,6 @@ config.
 | `write_roots` | `[cwd]` | directories the sandbox may write (bash's only write surface) |
 | `exec_roots` | system dirs + `$PATH` | extra directories from which `bash` may execute binaries |
 | `runtime_read_roots` | – | extra read-only runtime dirs (locale, CA bundles, …) |
-| `insecure` | `false` | **disable Landlock enforcement — development only, never use for real work** |
 
 Relative roots resolve against the working directory. Directories on `$PATH`
 are always granted execute+read, and on NixOS-family systems `/nix/store` is

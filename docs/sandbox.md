@@ -49,8 +49,7 @@ Landlock specifics (go-landlock v0.11.2, policy V4):
   ABI 10**, so a sandboxed child cannot do DNS lookups.
 - If Landlock is unavailable (old kernel, seccomp, non-Linux) or cannot be
   applied, the tool call **fails** — fred never falls back to unsandboxed
-  execution. The only bypass is the explicit `--insecure` /
-  `[sandbox] insecure = true` opt-in, which is a development escape hatch.
+  execution.
 
 ## Network tools
 

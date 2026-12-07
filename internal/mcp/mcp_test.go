@@ -64,7 +64,7 @@ func newTestClient(t *testing.T, cfg *config.MCPServerConfig) *Client {
 		t.Fatalf("config.Load: %v", err)
 	}
 	res.ExecRoots = append(res.ExecRoots, filepath.Dir(serverBinary))
-	runner := sandbox.NewWithBinary(res, false, childBinary)
+	runner := sandbox.NewWithBinary(res, childBinary)
 	return New(cfg, res, runner)
 }
 

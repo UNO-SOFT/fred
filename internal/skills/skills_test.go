@@ -51,7 +51,7 @@ func newStore(t *testing.T, skillDirs []string) (*Store, *sandbox.Runner) {
 		t.Fatalf("config.Load: %v", err)
 	}
 	res.SkillDirs = skillDirs
-	runner := sandbox.NewWithBinary(res, false, childBinary)
+	runner := sandbox.NewWithBinary(res, childBinary)
 	return New(res, runner), runner
 }
 

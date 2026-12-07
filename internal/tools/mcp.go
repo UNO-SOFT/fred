@@ -23,11 +23,11 @@ func MCPName(server, tool string) string {
 // Tool interface. Each Run spawns a fresh sandboxed server (see the mcp
 // package); state does not survive between calls.
 type MCPTool struct {
-	server string
+	client *mcp.Client
 	raw    mcp.Tool
+	server string
 	name   string
 	gate   bool
-	client *mcp.Client
 }
 
 // NewMCPTools returns one Tool per tool the server advertises.

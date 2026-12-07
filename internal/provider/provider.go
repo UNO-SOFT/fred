@@ -73,8 +73,8 @@ type Request struct {
 // Response is a normalized completion response.
 type Response struct {
 	Content      string
-	ToolCalls    []ToolCall
 	FinishReason string
+	ToolCalls    []ToolCall
 }
 
 // Provider is a normalized LLM endpoint.
