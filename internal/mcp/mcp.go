@@ -9,7 +9,7 @@
 // server process: the same fred binary's "__sandbox-run" child, which
 // applies the per-call Landlock policy and then execs the configured
 // server. This keeps every MCP tool subject to the same per-call Landlock
-// policy and human gate as the built-in tools.
+// policy as the built-in tools.
 //
 // Trade-off (documented): because the process is not kept alive between
 // calls, MCP servers that hold state across requests (connections, caches,

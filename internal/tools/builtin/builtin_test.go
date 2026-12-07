@@ -394,27 +394,6 @@ func TestFormatSearch(t *testing.T) {
 	}
 }
 
-func TestGateFlags(t *testing.T) {
-	d := newDeps(t)
-	want := map[string]bool{
-		"read": false, "list": false, "grep": false, "glob": false,
-		"list_skills": false, "load_skill": false,
-		"write": true, "edit": true, "bash": true,
-		"web_search": true, "http_fetch": true,
-	}
-	for _, tl := range All(d) {
-		got := tools.IsGated(tl)
-		w, ok := want[tl.Spec().Name]
-		if !ok {
-			t.Errorf("tool %q: not in expected gate map", tl.Spec().Name)
-			continue
-		}
-		if got != w {
-			t.Errorf("%s.Gate() = %v, want %v", tl.Spec().Name, got, w)
-		}
-	}
-}
-
 func TestSpecsAreValidAndUnique(t *testing.T) {
 	d := newDeps(t)
 	seen := map[string]bool{}

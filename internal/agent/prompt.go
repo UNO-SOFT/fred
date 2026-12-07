@@ -32,11 +32,9 @@ func SystemPrompt(res *config.Resolved) string {
 
 	b.WriteString("\n## Tool result conventions\n")
 	b.WriteString("- <tool_call_error>...</tool_call_error>: the call failed or the tool is unknown. Fix the problem or choose another approach; do not retry the identical failing call.\n")
-	b.WriteString("- <tool_call_denied>: a human refused the call. Do not retry it; acknowledge the refusal and continue differently.\n")
-	b.WriteString("- <tool_call_denied_with_instructions>...</tool_call_denied_with_instructions>: a human refused the call and gave guidance; follow it.\n")
 
 	b.WriteString("\n## Working style\n")
 	b.WriteString("- Be concise. Do the work, then summarize what changed and how it was verified.\n")
-	b.WriteString("- Inspect with read, list, grep and glob (they need no approval) before writing.\n")
+	b.WriteString("- Inspect with read, list, grep and glob before writing.\n")
 	return b.String()
 }

@@ -8,11 +8,7 @@
 //
 // Every tool executes through the same sandboxed child (the sandbox
 // Runner), so each call passes the Landlock entry point; the file tools are
-// additionally contained by os.Root at the working directory. Tools that
-// change state or leave the machine are gated and require a human approval
-// before the agent runs them: write, edit, bash, web_search, http_fetch.
-// read, list, grep, glob, list_skills and load_skill are read-only and run
-// without asking.
+// additionally contained by os.Root at the working directory.
 package builtin
 
 import (

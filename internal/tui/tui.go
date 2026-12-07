@@ -68,35 +68,8 @@ func New(store *session.Store, res *config.Resolved, out io.Writer, tty bool, wa
 	}
 }
 
-// SetAgent injects the agent (after it has been built with the UI's
-// Approver). The UI installs itself as the agent's approval gate.
-func (u *UI) SetAgent(a *agent.Agent) {
-	u.agent = a
-	a.SetApprover(u.approve)
-}
-
-// approve asks the user to allow a gated tool call. The answer is read from
-// the terminal; anything but an explicit "y"/"yes" denies, and a note typed
-// after the answer is forwarded to the model as guidance.
-func (u *UI) approve(ctx context.Context, tool, detail string) (agent.Decision, error) {
-	fmt.Fprintf(u.out, "\n  approve %s? %s [y/N] ", tool, oneLine(detail))
-	if !u.in.Scan() {
-		return agent.Decision{}, nil // EOF: deny
-	}
-	answer := strings.TrimSpace(u.in.Text())
-	decision := agent.Decision{}
-	switch lower := strings.ToLower(answer); {
-	case lower == "y" || lower == "yes":
-		decision.Approve = true
-	case strings.HasPrefix(lower, "y ") || strings.HasPrefix(lower, "yes "):
-		// "y <note>": approve, keeping the note for the record.
-		decision.Approve = true
-	case answer != "":
-		// Any other text is a denial carrying a note for the model.
-		decision.Note = answer
-	}
-	return decision, nil
-}
+// SetAgent injects the agent.
+func (u *UI) SetAgent(a *agent.Agent) { u.agent = a }
 
 // SetProviderSwitch injects the callback used by /provider. It applies the
 // named provider to the config and to the running agent.
@@ -147,8 +120,8 @@ func (u *UI) runLine(ctx context.Context, line string) bool {
 
 // escape runs a "!command" line in the user's shell, wired directly to the
 // terminal (os.Stdin, os.Stdout and os.Stderr). This is a deliberate escape
-// hatch: the command does NOT pass the agent, the approval gate or the
-// sandbox, and is not recorded in the session. It is the user's own shell,
+// hatch: the command does NOT pass the agent or the sandbox, and is not
+// recorded in the session. It is the user's own shell,
 // run in their own terminal — exactly what they would get if they had typed
 // it directly. A non-zero exit is the command's status, not a fred error.
 func (u *UI) escape(line string) {
@@ -211,12 +184,6 @@ func (u *UI) eventLine(e agent.Event) {
 	switch e.Kind {
 	case "call":
 		fmt.Fprintf(u.out, "  -> %s %s\n", e.Tool, oneLine(e.Detail))
-	case "denied":
-		if e.Detail != "" {
-			fmt.Fprintf(u.out, "  [denied] %s — note: %s\n", e.Tool, oneLine(e.Detail))
-		} else {
-			fmt.Fprintf(u.out, "  [denied] %s\n", e.Tool)
-		}
 	case "error":
 		fmt.Fprintf(u.out, "  [error] %s: %s\n", e.Tool, oneLine(e.Detail))
 	case "unknown":

@@ -4,8 +4,8 @@
 
 // Package agent drives the conversation: it sends the session context and
 // tool specs to the provider, executes the tool calls the model requests
-// (through the human approval gate and the sandbox), and feeds the results
-// back until the model produces a final answer.
+// (through the sandbox), and feeds the results back until the model produces
+// a final answer.
 //
 // The agent is the only component that talks to the provider and the only
 // component that runs tools. The TUI and the one-shot CLI are thin shells
@@ -30,45 +30,23 @@ const maxRounds = 200
 // Event is one observable step of a turn, for progress display.
 type Event struct {
 	Tool   string // the requested tool name (may be unknown)
-	Kind   string // "call" | "denied" | "error" | "unknown"
-	Detail string // the args, the denial note or the error text
+	Kind   string // "call" | "error" | "unknown"
+	Detail string // the args or the error text
 }
-
-// Decision is a human's answer to an approval request.
-type Decision struct {
-	// Approve lets the tool run. The zero value refuses: an approver that
-	// forgets to set it denies, so a bug fails closed.
-	Approve bool
-	// Note, when non-empty, is forwarded to the model as guidance
-	// (<tool_call_denied_with_instructions>). It is only meaningful when
-	// Approve is false.
-	Note string
-}
-
-// Approver asks a human whether a gated tool call may run. detail is the
-// model's arguments; the same text is passed to the Event sink.
-type Approver func(ctx context.Context, tool, detail string) (Decision, error)
 
 // Agent is one fred conversation against one provider.
 type Agent struct {
-	prov     provider.Provider
-	reg      *tools.Registry
-	se       *session.Session
-	res      *config.Resolved
-	events   func(Event)
-	approver Approver
+	prov   provider.Provider
+	reg    *tools.Registry
+	se     *session.Session
+	res    *config.Resolved
+	events func(Event)
 }
 
-// New wires an agent over the provider, tool registry and session. The
-// agent starts with no approver, so every gated call is denied until
-// SetApprover supplies one (fail-closed).
+// New wires an agent over the provider, tool registry and session.
 func New(prov provider.Provider, reg *tools.Registry, se *session.Session, res *config.Resolved) *Agent {
 	return &Agent{prov: prov, reg: reg, se: se, res: res}
 }
-
-// SetApprover sets the human approval sink consulted for gated tools. A nil
-// approver denies every gated call.
-func (a *Agent) SetApprover(fn Approver) { a.approver = fn }
 
 // OnEvents sets the progress sink (nil = quiet).
 func (a *Agent) OnEvents(fn func(Event)) { a.events = fn }
@@ -100,9 +78,9 @@ func (a *Agent) Models(ctx context.Context) ([]provider.ModelInfo, error) {
 // provider-completes and tool executions until the model stops calling
 // tools, and returns the final answer.
 //
-// Tool-level problems (unknown tool, denial, tool error) never abort the
-// turn: they are reported to the model as <tool_call_error> /
-// <tool_call_denied> results and the model gets to adapt. Only provider
+// Tool-level problems (unknown tool, tool error) never abort the turn: they
+// are reported to the model as <tool_call_error> results and the model gets
+// to adapt. Only provider
 // failures, context cancellation and session write failures propagate.
 func (a *Agent) Run(ctx context.Context, input string) (string, error) {
 	if err := a.se.Append(provider.Message{Role: provider.RoleUser, Content: input}); err != nil {
@@ -168,23 +146,6 @@ func (a *Agent) execute(ctx context.Context, tc provider.ToolCall) string {
 		a.emit(Event{Tool: tc.Name, Kind: "unknown", Detail: tc.Arguments})
 		return fmt.Sprintf("<tool_call_error>unknown tool %q</tool_call_error>", tc.Name)
 	}
-	var note string
-	if tools.IsGated(t) {
-		var err error
-		var ok bool
-		ok, note, err = a.approve(ctx, tc)
-		if err != nil {
-			a.emit(Event{Tool: tc.Name, Kind: "error", Detail: err.Error()})
-			return fmt.Sprintf("<tool_call_error>approval: %s</tool_call_error>", err.Error())
-		}
-		if !ok {
-			a.emit(Event{Tool: tc.Name, Kind: "denied", Detail: note})
-			if note != "" {
-				return fmt.Sprintf("<tool_call_denied_with_instructions>%s</tool_call_denied_with_instructions>", note)
-			}
-			return "<tool_call_denied>"
-		}
-	}
 	a.emit(Event{Tool: tc.Name, Kind: "call", Detail: tc.Arguments})
 	out, err := t.Run(ctx, tc.Arguments)
 	if err != nil {
@@ -192,19 +153,6 @@ func (a *Agent) execute(ctx context.Context, tc provider.ToolCall) string {
 		return fmt.Sprintf("<tool_call_error>%s</tool_call_error>", err.Error())
 	}
 	return out
-}
-
-// approve asks the human about a gated call. With no approver installed the
-// call is denied, so an unwired agent can never run a gated tool.
-func (a *Agent) approve(ctx context.Context, tc provider.ToolCall) (bool, string, error) {
-	if a.approver == nil {
-		return false, "", nil
-	}
-	d, err := a.approver(ctx, tc.Name, tc.Arguments)
-	if err != nil {
-		return false, "", err
-	}
-	return d.Approve, d.Note, nil
 }
 
 func (a *Agent) emit(e Event) {

@@ -95,4 +95,4 @@ the error reported as an abort, not as an exit-code result.
   exec set its action needs.
 - **Auditable surface:** the capability surface is the built-in tools,
   markdown skills, and configured MCP servers — nothing is loaded
-  dynamically, and every one of them passes the same human + sandbox gates.
+  dynamically, and every one of them passes the same sandbox.

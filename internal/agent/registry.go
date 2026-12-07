@@ -44,18 +44,11 @@ func BuildRegistry(ctx context.Context, res *config.Resolved, runner *sandbox.Ru
 			warnings = append(warnings, fmt.Sprintf("mcp server %q: %v (its tools are unavailable)", srv.Name, err))
 			continue
 		}
-		for _, t := range tools.NewMCPTools(srv.Name, list, client, gateEnabled(srv)) {
+		for _, t := range tools.NewMCPTools(srv.Name, list, client) {
 			if err := reg.Add(t); err != nil {
 				warnings = append(warnings, fmt.Sprintf("mcp server %q: %v", srv.Name, err))
 			}
 		}
 	}
 	return reg, warnings, nil
-}
-
-// gateEnabled resolves an MCP server's gate setting. The config field is a
-// pointer so that "unset" and "false" differ: unset means gated, the
-// fail-safe default.
-func gateEnabled(srv *config.MCPServerConfig) bool {
-	return srv.Gate == nil || *srv.Gate
 }

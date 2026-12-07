@@ -4,11 +4,10 @@ A sandboxed terminal coding agent, written in Go.
 
 fred is a chat loop over an LLM endpoint (OpenAI-compatible or Anthropic) where
 **every tool call passes a Landlock entry point**: each call runs in a freshly
-spawned sandboxed child of the same binary, file access is contained by
-`os.Root`, and tools that change state or leave the machine require a human
-approval. There is **no plugin system**: the entire capability surface is the
+spawned sandboxed child of the same binary and file access is contained by
+`os.Root`. There is **no plugin system**: the entire capability surface is the
 built-in tools, markdown skills, and MCP stdio servers — and all of it passes
-the same two gates (human + sandbox).
+the same sandbox.
 
 ```
 you ──> fred (TUI / one-shot)
@@ -18,9 +17,8 @@ you ──> fred (TUI / one-shot)
            │
            ▼  tool call
         ┌───┴─────────────────────────────────────────────┐
-        │ 1. human gate   (gated tools: ask, or deny)      │
-        │ 2. sandbox gate (fresh child, Landlock applied)  │
-        │ 3. os.Root      (file paths contained)           │
+        │ 1. sandbox (fresh child, Landlock applied)       │
+        │ 2. os.Root (file paths contained)                │
         └───┬─────────────────────────────────────────────┘
             ▼
         tool result ──> back to the model ──> ... final answer
@@ -32,11 +30,6 @@ you ──> fred (TUI / one-shot)
   child process that has applied Landlock restrictions to itself before doing
   anything. If Landlock is unavailable or cannot be enforced, the call fails —
   fred never runs a tool unsandboxed.
-- **A human in the loop.** `write`, `edit`, `bash`, `web_search`,
-  `http_fetch` and all MCP tools are gated: they pause and ask. Read-only
-  tools (`read`, `list`, `grep`, `glob`, `list_skills`, `load_skill`) do not.
-  Denials can carry a note that is forwarded to the model as
-  `<tool_call_denied_with_instructions>`.
 - **Local-first for sensitive codebases.** A project `.fred.toml` can pin the
   provider to a local endpoint and set `local_only = true`; fred then refuses
   to run in that directory against any non-local provider. Confidential code
@@ -99,24 +92,24 @@ to loopback, private, or link-local addresses.
 
 ## Tools
 
-Built-in tools (all sandboxed; `[gated]` = requires human approval):
+Built-in tools (all sandboxed):
 
-| Tool | Gated | Purpose |
-|------|-------|---------|
-| `read` | | read a file (relative paths, contained) |
-| `write` | `[gated]` | write/create a file |
-| `edit` | `[gated]` | replace an exact substring in a file |
-| `list` | | list a directory |
-| `grep` | | search lines by regex (recursive) |
-| `glob` | | find files by glob pattern |
-| `bash` | `[gated]` | run `sh -c` in the sandbox; exit code is data |
-| `web_search` | `[gated]` | web search (keyless DuckDuckGo Instant Answer API) |
-| `http_fetch` | `[gated]` | fetch an HTTP(S) URL; redirects returned as data |
-| `list_skills` | | list available markdown skills |
-| `load_skill` | | load a skill by name as instructions |
+| Tool | Purpose |
+|------|---------|
+| `read` | read a file (relative paths, contained) |
+| `write` | write/create a file |
+| `edit` | replace an exact substring in a file |
+| `list` | list a directory |
+| `grep` | search lines by regex (recursive) |
+| `glob` | find files by glob pattern |
+| `bash` | run `sh -c` in the sandbox; exit code is data |
+| `web_search` | web search (keyless DuckDuckGo Instant Answer API) |
+| `http_fetch` | fetch an HTTP(S) URL; redirects returned as data |
+| `list_skills` | list available markdown skills |
+| `load_skill` | load a skill by name as instructions |
 
-MCP stdio servers add tools namespaced as `mcp_<server>_<tool>` (gated by
-default). See [docs/mcp.md](docs/mcp.md).
+MCP stdio servers add tools namespaced as `mcp_<server>_<tool>`. See
+[docs/mcp.md](docs/mcp.md).
 
 Skills are markdown files (e.g. `.fred/skills/release-notes.md`); the model can
 discover and load them with `list_skills` / `load_skill`.
@@ -139,9 +132,9 @@ that serves several (e.g. a local gateway or proxy).
 
 In interactive mode you can also start a line with `!` to run a command
 directly in your shell (e.g. `!git diff`). The command runs in your own
-terminal — it does **not** go to the model, does **not** pass the approval
-gate, and is **not** sandboxed or recorded in the session. It is an escape
-hatch for quick shell access, not a way to bypass fred's safety model.
+terminal — it does **not** go to the model, and is **not** sandboxed or
+recorded in the session. It is an escape hatch for quick shell access, not a
+way to bypass fred's safety model.
 
 ## Safety model (in one paragraph)
 
@@ -183,7 +176,7 @@ Package layout:
 
 ```
 cmd/fred/              entry point (also the hidden __sandbox-run child)
-internal/agent/        the tool loop, approval gate, system prompt, registry build
+internal/agent/        the tool loop, system prompt, registry build
 internal/config/       TOML config: load, merge, validate, resolve
 internal/mcp/          MCP stdio client (official go-sdk) over the sandbox
 internal/provider/     OpenAI + Anthropic adapters, normalized types, retry

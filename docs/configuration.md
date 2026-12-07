@@ -127,7 +127,6 @@ Skills are markdown files named `[a-z0-9_-].md`; the model discovers them via
 | `read_roots` | the sandbox `read_roots` | server read roots |
 | `write_roots` | the sandbox `write_roots` | server write roots |
 | `tcp_ports` | `[]` | TCP ports the server may use |
-| `gate` | unset = **gated** | `gate = false` lets the server's tools run without asking |
 
 See [mcp.md](mcp.md) for the lifecycle model.
 
@@ -150,5 +149,4 @@ search_max_results = 5
 [[mcp_servers]]
 name    = "docs"
 command = "/usr/local/bin/docs-mcp"
-gate    = false           # read-only reference tools, no asking
 ```

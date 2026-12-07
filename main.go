@@ -4,11 +4,10 @@
 
 // fred is a sandboxed terminal coding agent: a chat loop over an LLM
 // endpoint where every tool call passes a Landlock entry point (a freshly
-// spawned sandboxed child of the same binary), file access is contained by
-// os.Root, and tools that change state or leave the machine require a human
-// approval. There is no plugin system: the capability surface is the
+// spawned sandboxed child of the same binary) and file access is contained
+// by os.Root. There is no plugin system: the capability surface is the
 // built-in tools, markdown skills and MCP stdio servers, all through the
-// same gates.
+// same sandbox.
 //
 // Usage:
 //
@@ -148,9 +147,7 @@ func Main() error {
 		return nil
 	}
 
-	// One-shot: no human is present to approve, so the agent keeps its
-	// default approver (none), which denies every gated call — fail-closed.
-	// Read-only tools still run.
+	// One-shot: run the single turn and exit.
 	a := agent.New(prov, reg, se, res)
 	return oneShotRun(ctx, a, flags.Args())
 }

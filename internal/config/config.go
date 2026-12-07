@@ -105,7 +105,6 @@ type MCPServerConfig struct {
 	ReadRoots  []string          `json:"read_roots"`
 	WriteRoots []string          `json:"write_roots"`
 	TCP        []uint16          `json:"tcp_ports"`
-	Gate       *bool             `json:"gate"` // nil = gated by default (fail-safe)
 }
 
 // Resolved is the validated, absolute-path form of Config used at runtime.

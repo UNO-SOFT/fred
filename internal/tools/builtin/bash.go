@@ -28,8 +28,6 @@ func (t *bashTool) Spec() provider.ToolSpec {
 	}, []string{"command"})
 }
 
-func (t *bashTool) Gate() bool { return true }
-
 func (t *bashTool) Run(ctx context.Context, args string) (string, error) {
 	var a struct {
 		Command string   `json:"command"`

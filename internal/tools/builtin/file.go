@@ -56,8 +56,6 @@ func (t *readTool) Spec() provider.ToolSpec {
 	}, []string{"path"})
 }
 
-func (t *readTool) Gate() bool { return false }
-
 func (t *readTool) Run(ctx context.Context, args string) (string, error) {
 	var a struct {
 		Path     string `json:"path"`
@@ -81,8 +79,6 @@ func (t *writeTool) Spec() provider.ToolSpec {
 		"content": {Type: "string", Description: "Full new content of the file"},
 	}, []string{"path", "content"})
 }
-
-func (t *writeTool) Gate() bool { return true }
 
 func (t *writeTool) Run(ctx context.Context, args string) (string, error) {
 	var a struct {
@@ -110,8 +106,6 @@ func (t *editTool) Spec() provider.ToolSpec {
 		"replace_all": {Type: "boolean", Description: "Replace every occurrence (default false)"},
 	}, []string{"path", "old_string", "new_string"})
 }
-
-func (t *editTool) Gate() bool { return true }
 
 func (t *editTool) Run(ctx context.Context, args string) (string, error) {
 	var a struct {
@@ -141,8 +135,6 @@ func (t *listTool) Spec() provider.ToolSpec {
 	}, nil)
 }
 
-func (t *listTool) Gate() bool { return false }
-
 func (t *listTool) Run(ctx context.Context, args string) (string, error) {
 	var a struct {
 		Path string `json:"path"`
@@ -167,8 +159,6 @@ func (t *grepTool) Spec() provider.ToolSpec {
 		"max":     {Type: "integer", Description: "Maximum matches (default 200)"},
 	}, []string{"pattern"})
 }
-
-func (t *grepTool) Gate() bool { return false }
 
 func (t *grepTool) Run(ctx context.Context, args string) (string, error) {
 	var a struct {
@@ -198,8 +188,6 @@ func (t *globTool) Spec() provider.ToolSpec {
 		"max":     {Type: "integer", Description: "Maximum matches (default 500)"},
 	}, []string{"pattern"})
 }
-
-func (t *globTool) Gate() bool { return false }
 
 func (t *globTool) Run(ctx context.Context, args string) (string, error) {
 	var a struct {

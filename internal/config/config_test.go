@@ -191,52 +191,7 @@ tcp_ports = [99999]
 	}
 }
 
-func TestMCPGateDefault(t *testing.T) {
-	writeUserCfg(t, "")
-
-	// Unset gate: gated by default (fail-safe).
-	cwd := t.TempDir()
-	writeProjectCfg(t, cwd, `
-[[mcp_servers]]
-name = "a"
-command = "x"
-`)
-	res := resolveCfg(t, "", cwd, "")
-	if !gateEnabled(&res.Cfg.MCPServers[0]) {
-		t.Error("unset gate should be gated by default")
-	}
-
-	// Explicit gate = false: ungated.
-	cwd2 := t.TempDir()
-	writeProjectCfg(t, cwd2, `
-[[mcp_servers]]
-name = "b"
-command = "x"
-gate = false
-`)
-	res2 := resolveCfg(t, "", cwd2, "")
-	if gateEnabled(&res2.Cfg.MCPServers[0]) {
-		t.Error("gate = false should disable the gate")
-	}
-
-	// Explicit gate = true: gated.
-	cwd3 := t.TempDir()
-	writeProjectCfg(t, cwd3, `
-[[mcp_servers]]
-name = "c"
-command = "x"
-gate = true
-`)
-	res3 := resolveCfg(t, "", cwd3, "")
-	if !gateEnabled(&res3.Cfg.MCPServers[0]) {
-		t.Error("gate = true should be gated")
-	}
-}
-
 // TestNamedProviders covers selection of configured [providers.<name>] tables.
-// gateEnabled mirrors the MCP tool gating rule: gate defaults to true.
-func gateEnabled(s *MCPServerConfig) bool { return s.Gate == nil || *s.Gate }
-
 func TestNamedProviders(t *testing.T) {
 	writeUserCfg(t, "")
 	cwd := t.TempDir()

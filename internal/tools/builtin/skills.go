@@ -20,8 +20,6 @@ func (t *listSkillsTool) Spec() provider.ToolSpec {
 	return fileToolSpec("list_skills", "List the available markdown skills (by name).", nil, nil)
 }
 
-func (t *listSkillsTool) Gate() bool { return false }
-
 func (t *listSkillsTool) Run(ctx context.Context, args string) (string, error) {
 	if args != "" {
 		if err := tools.ParseArgs(args, &struct{}{}); err != nil {
@@ -50,8 +48,6 @@ func (t *loadSkillTool) Spec() provider.ToolSpec {
 		"name": {Type: "string", Description: "Skill name (the .md file name without .md, or the subdirectory containing SKILL.md; see list_skills)"},
 	}, []string{"name"})
 }
-
-func (t *loadSkillTool) Gate() bool { return false }
 
 func (t *loadSkillTool) Run(ctx context.Context, args string) (string, error) {
 	var a struct {

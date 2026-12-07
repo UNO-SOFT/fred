@@ -32,8 +32,6 @@ func (t *webSearchTool) Spec() provider.ToolSpec {
 	}, []string{"query"})
 }
 
-func (t *webSearchTool) Gate() bool { return true }
-
 func (t *webSearchTool) Run(ctx context.Context, args string) (string, error) {
 	var a struct {
 		Query string `json:"query"`
@@ -62,8 +60,6 @@ func (t *httpFetchTool) Spec() provider.ToolSpec {
 		"body":   {Type: "string", Description: "Request body (for POST/PUT)"},
 	}, []string{"url"})
 }
-
-func (t *httpFetchTool) Gate() bool { return true }
 
 func (t *httpFetchTool) Run(ctx context.Context, args string) (string, error) {
 	var a struct {

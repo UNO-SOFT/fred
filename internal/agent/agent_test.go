@@ -47,7 +47,6 @@ func (f *fakeProv) Models(ctx context.Context) ([]provider.ModelInfo, error) {
 // fakeTool is a scriptable tool.
 type fakeTool struct {
 	name string
-	gate bool
 	out  string
 	err  error
 	runs int
@@ -55,13 +54,6 @@ type fakeTool struct {
 
 func (f *fakeTool) Spec() provider.ToolSpec {
 	return provider.ToolSpec{Name: f.name, Description: "fake", Parameters: `{"type":"object"}`}
-}
-
-func (f *fakeTool) Gate() bool { return f.gate }
-
-// allowAll approves every gated call, standing in for the human.
-func allowAll(context.Context, string, string) (Decision, error) {
-	return Decision{Approve: true}, nil
 }
 
 func (f *fakeTool) Run(ctx context.Context, args string) (string, error) {
@@ -128,7 +120,6 @@ func TestRun_ToolLoop(t *testing.T) {
 	}}
 	se := newSession(t)
 	a := New(prov, reg, se, testRes(t))
-	a.SetApprover(allowAll)
 
 	out, err := a.Run(context.Background(), "2+2")
 	if err != nil {
@@ -195,202 +186,6 @@ func TestRun_UnknownTool(t *testing.T) {
 	}
 }
 
-func TestRun_Denied(t *testing.T) {
-	tool := &fakeTool{name: "rm", gate: true, out: "gone"}
-	reg := tools.NewRegistry()
-	if err := reg.Add(tool); err != nil {
-		t.Fatal(err)
-	}
-	prov := &fakeProv{resps: []provider.Response{
-		{ToolCalls: []provider.ToolCall{{ID: "c1", Name: "rm", Arguments: "all"}}},
-		{Content: "fine"},
-	}}
-	se := newSession(t)
-	a := New(prov, reg, se, testRes(t))
-
-	if _, err := a.Run(context.Background(), "rm"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if tool.runs != 0 {
-		t.Errorf("gated tool ran %d times after denial, want 0", tool.runs)
-	}
-	var toolMsg *provider.Message
-	for i := range prov.last.Messages {
-		if prov.last.Messages[i].Role == provider.RoleTool {
-			toolMsg = &prov.last.Messages[i]
-		}
-	}
-	if toolMsg == nil || toolMsg.Content != "<tool_call_denied>" {
-		t.Errorf("tool content = %+v, want <tool_call_denied>", toolMsg)
-	}
-}
-
-func TestRun_DeniedWithNote(t *testing.T) {
-	tool := &fakeTool{name: "rm", gate: true}
-	reg := tools.NewRegistry()
-	if err := reg.Add(tool); err != nil {
-		t.Fatal(err)
-	}
-	prov := &fakeProv{resps: []provider.Response{
-		{ToolCalls: []provider.ToolCall{{ID: "c1", Name: "rm", Arguments: "x"}}},
-		{Content: "ok"},
-	}}
-	se := newSession(t)
-	a := New(prov, reg, se, testRes(t))
-	a.SetApprover(func(context.Context, string, string) (Decision, error) {
-		return Decision{Note: "use git rm instead"}, nil
-	})
-
-	if _, err := a.Run(context.Background(), "rm x"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	var toolMsg *provider.Message
-	for i := range prov.last.Messages {
-		if prov.last.Messages[i].Role == provider.RoleTool {
-			toolMsg = &prov.last.Messages[i]
-		}
-	}
-	want := "<tool_call_denied_with_instructions>use git rm instead</tool_call_denied_with_instructions>"
-	if toolMsg == nil || toolMsg.Content != want {
-		t.Errorf("tool content = %+v, want %q", toolMsg, want)
-	}
-}
-
-// TestRun_GatedApproved checks that an approved gated call runs.
-func TestRun_GatedApproved(t *testing.T) {
-	tool := &fakeTool{name: "write", gate: true, out: "wrote"}
-	reg := tools.NewRegistry()
-	if err := reg.Add(tool); err != nil {
-		t.Fatal(err)
-	}
-	prov := &fakeProv{resps: []provider.Response{
-		{ToolCalls: []provider.ToolCall{{ID: "c1", Name: "write", Arguments: "{}"}}},
-		{Content: "done"},
-	}}
-	se := newSession(t)
-	a := New(prov, reg, se, testRes(t))
-	a.SetApprover(allowAll)
-
-	if _, err := a.Run(context.Background(), "write it"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if tool.runs != 1 {
-		t.Errorf("tool ran %d times, want 1 after approval", tool.runs)
-	}
-}
-
-// TestRun_NoApproverDenies checks the fail-closed default: an agent with no
-// approver installed denies every gated call.
-func TestRun_NoApproverDenies(t *testing.T) {
-	tool := &fakeTool{name: "bash", gate: true, out: "ran"}
-	reg := tools.NewRegistry()
-	if err := reg.Add(tool); err != nil {
-		t.Fatal(err)
-	}
-	prov := &fakeProv{resps: []provider.Response{
-		{ToolCalls: []provider.ToolCall{{ID: "c1", Name: "bash", Arguments: "ls"}}},
-		{Content: "ok"},
-	}}
-	se := newSession(t)
-	a := New(prov, reg, se, testRes(t)) // no SetApprover: fail closed
-
-	if _, err := a.Run(context.Background(), "ls"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if tool.runs != 0 {
-		t.Errorf("gated tool ran %d times without an approver, want 0", tool.runs)
-	}
-	if toolMsg := lastToolMessage(prov.last.Messages); toolMsg == nil || toolMsg.Content != "<tool_call_denied>" {
-		t.Errorf("tool content = %+v, want <tool_call_denied>", toolMsg)
-	}
-}
-
-// TestRun_UngatedNeverAsks checks that read-only tools bypass the gate even
-// when an approver is installed.
-func TestRun_UngatedNeverAsks(t *testing.T) {
-	tool := &fakeTool{name: "read", out: "data"}
-	reg := tools.NewRegistry()
-	if err := reg.Add(tool); err != nil {
-		t.Fatal(err)
-	}
-	prov := &fakeProv{resps: []provider.Response{
-		{ToolCalls: []provider.ToolCall{{ID: "c1", Name: "read", Arguments: "{}"}}},
-		{Content: "ok"},
-	}}
-	se := newSession(t)
-	a := New(prov, reg, se, testRes(t))
-	a.SetApprover(func(context.Context, string, string) (Decision, error) {
-		t.Error("approver was consulted for an ungated tool")
-		return Decision{Approve: true}, nil
-	})
-
-	if _, err := a.Run(context.Background(), "read it"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if tool.runs != 1 {
-		t.Errorf("tool ran %d times, want 1", tool.runs)
-	}
-}
-
-// TestRun_ApproverErrorIsData checks that an approver failure is reported to
-// the model as a tool error instead of aborting the turn, and that the tool
-// does not run.
-func TestRun_ApproverErrorIsData(t *testing.T) {
-	tool := &fakeTool{name: "bash", gate: true, out: "ran"}
-	reg := tools.NewRegistry()
-	if err := reg.Add(tool); err != nil {
-		t.Fatal(err)
-	}
-	prov := &fakeProv{resps: []provider.Response{
-		{ToolCalls: []provider.ToolCall{{ID: "c1", Name: "bash", Arguments: "ls"}}},
-		{Content: "ok"},
-	}}
-	se := newSession(t)
-	a := New(prov, reg, se, testRes(t))
-	a.SetApprover(func(context.Context, string, string) (Decision, error) {
-		return Decision{}, errors.New("terminal closed")
-	})
-
-	if _, err := a.Run(context.Background(), "ls"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if tool.runs != 0 {
-		t.Errorf("tool ran %d times, want 0 when approval fails", tool.runs)
-	}
-	toolMsg := lastToolMessage(prov.last.Messages)
-	if toolMsg == nil || !strings.Contains(toolMsg.Content, "<tool_call_error>") ||
-		!strings.Contains(toolMsg.Content, "terminal closed") {
-		t.Errorf("tool content = %+v, want a <tool_call_error> carrying the approver failure", toolMsg)
-	}
-}
-
-// TestRun_DenialEventEmitted checks the progress sink sees the denial.
-func TestRun_DenialEventEmitted(t *testing.T) {
-	tool := &fakeTool{name: "rm", gate: true}
-	reg := tools.NewRegistry()
-	if err := reg.Add(tool); err != nil {
-		t.Fatal(err)
-	}
-	prov := &fakeProv{resps: []provider.Response{
-		{ToolCalls: []provider.ToolCall{{ID: "c1", Name: "rm", Arguments: "x"}}},
-		{Content: "ok"},
-	}}
-	se := newSession(t)
-	a := New(prov, reg, se, testRes(t))
-	a.SetApprover(func(context.Context, string, string) (Decision, error) {
-		return Decision{Note: "no"}, nil
-	})
-	var kinds []string
-	a.OnEvents(func(e Event) { kinds = append(kinds, e.Kind) })
-
-	if _, err := a.Run(context.Background(), "rm"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if len(kinds) != 1 || kinds[0] != "denied" {
-		t.Errorf("events = %v, want one denied event", kinds)
-	}
-}
-
 // lastToolMessage returns the final tool message in the request, or nil.
 func lastToolMessage(ms []provider.Message) *provider.Message {
 	var out *provider.Message
@@ -414,7 +209,6 @@ func TestRun_ToolErrorIsData(t *testing.T) {
 	}}
 	se := newSession(t)
 	a := New(prov, reg, se, testRes(t))
-	a.SetApprover(allowAll)
 
 	out, err := a.Run(context.Background(), "frobnicate")
 	if err != nil {
@@ -492,8 +286,6 @@ func TestSystemPrompt(t *testing.T) {
 	for _, want := range []string{
 		res.Cwd,
 		"<tool_call_error>",
-		"<tool_call_denied>",
-		"<tool_call_denied_with_instructions>",
 		"Landlock",
 	} {
 		if !strings.Contains(p, want) {
