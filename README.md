@@ -145,6 +145,13 @@ write payloads), `[thinking]` for provider reasoning, and `[model]` for the
 model's narration before tool calls. The full tool arguments stay in the
 session file, not on the terminal.
 
+On a color terminal the model's answer is rendered as Markdown: styled
+headings, emphasis, inline and fenced code, lists, quotes, links and simple
+tables. Rendering is dependency-free and honors `NO_COLOR`; when stdout is
+piped or redirected the answer is printed as plain Markdown, so `fred -p … >
+answer.md` keeps working. `/md <file>` renders a Markdown file from the
+working tree in the terminal.
+
 With `[autorouter]` enabled, each turn first asks a small model how hard the
 request is (1–5). Requests below `threshold` (default 3) are answered by
 `model`; harder ones go to the configured provider model. This keeps small
@@ -283,6 +290,7 @@ cmd/fred/              entry point (also the hidden __sandbox-run child)
 internal/agent/        the tool loop, system prompt, registry build
 internal/config/       TOML config: load, merge, validate, resolve
 internal/mcp/          MCP stdio client (official go-sdk) over the sandbox
+internal/markdown/     dependency-free ANSI Markdown renderer
 internal/provider/     OpenAI + Anthropic adapters, normalized types, retry
 internal/sandbox/      Landlock child model: Runner (parent) + RunChild (child)
 internal/session/      JSONL session store

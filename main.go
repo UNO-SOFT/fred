@@ -31,6 +31,7 @@ import (
 
 	"github.com/UNO-SOFT/fred/internal/agent"
 	"github.com/UNO-SOFT/fred/internal/config"
+	"github.com/UNO-SOFT/fred/internal/markdown"
 	"github.com/UNO-SOFT/fred/internal/memory"
 	"github.com/UNO-SOFT/fred/internal/provider"
 	"github.com/UNO-SOFT/fred/internal/router"
@@ -238,7 +239,8 @@ func oneShotRun(ctx context.Context, a *agent.Agent, args []string) error {
 		return err
 	}
 	if out != "" {
-		fmt.Println(out)
+		r := markdown.Renderer{Color: markdown.ColorEnabled(os.Stdout)}
+		fmt.Fprintln(os.Stdout, r.Render(strings.TrimRight(out, "\n")))
 	}
 	return nil
 }

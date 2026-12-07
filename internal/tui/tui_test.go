@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -628,5 +629,30 @@ func TestNew_NonTTYUsesScanner(t *testing.T) {
 	}
 	if u.in == nil {
 		t.Error("non-TTY UI has no scanner")
+	}
+}
+
+// /md renders a Markdown file; without color support the source is printed
+// verbatim, so the same command works when stdout is redirected.
+func TestMarkdown_Command(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "notes.md")
+	src := "# Notes\n\n- one\n"
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	u := &UI{out: &out}
+	u.command(context.Background(), "/md "+path)
+	if got := out.String(); !strings.Contains(got, "# Notes") || !strings.Contains(got, "- one") {
+		t.Errorf("output = %q, want the file source", got)
+	}
+}
+
+func TestMarkdown_CommandUsage(t *testing.T) {
+	var out strings.Builder
+	u := &UI{out: &out}
+	u.command(context.Background(), "/md")
+	if !strings.Contains(out.String(), "usage") {
+		t.Errorf("output = %q, want usage", out.String())
 	}
 }

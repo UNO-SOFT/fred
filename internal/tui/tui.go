@@ -29,6 +29,7 @@ import (
 
 	"github.com/UNO-SOFT/fred/internal/agent"
 	"github.com/UNO-SOFT/fred/internal/config"
+	"github.com/UNO-SOFT/fred/internal/markdown"
 	"github.com/UNO-SOFT/fred/internal/memory"
 	"github.com/UNO-SOFT/fred/internal/provider"
 	"github.com/UNO-SOFT/fred/internal/session"
@@ -268,8 +269,20 @@ func (u *UI) turn(ctx context.Context, input string) {
 		return
 	}
 	if out != "" {
-		fmt.Fprintln(u.out, out)
+		u.printMarkdown(out)
 	}
+}
+
+// printMarkdown writes an agent answer. On a color terminal it is rendered as
+// styled Markdown; otherwise the source is printed verbatim, so piped output
+// and redirects stay plain.
+func (u *UI) printMarkdown(s string) {
+	s = strings.TrimRight(s, "\n")
+	if s == "" {
+		return
+	}
+	r := markdown.Renderer{Color: u.tty && markdown.ColorEnabled(u.out)}
+	fmt.Fprintln(u.out, r.Render(s))
 }
 
 // eventLine prints one tool-call progress line. Tool arguments are
@@ -401,6 +414,8 @@ func (u *UI) command(ctx context.Context, line string) bool {
 		u.todo()
 	case "/memory":
 		u.memory(rest)
+	case "/md":
+		u.showMarkdown(rest)
 	case "/worktree":
 		u.worktree()
 	case "/tools":
@@ -439,7 +454,7 @@ func (u *UI) banner() {
 	for _, w := range u.warnings {
 		fmt.Fprintf(u.out, "  warning     : %s\n", w)
 	}
-	fmt.Fprintf(u.out, "  commands    : /help /tools /model [name] /provider [name] /sessions /resume <id> /clear /compact /context /todo /memory [query] /worktree /exit\n")
+	fmt.Fprintf(u.out, "  commands    : /help /tools /model [name] /provider [name] /sessions /resume <id> /clear /compact /context /todo /memory [query] /md <file> /worktree /exit\n")
 }
 
 func (u *UI) help() {
@@ -458,6 +473,7 @@ terminal, your own responsibility).
   /context         show the estimated context size and compact threshold
   /todo            show the mission's task checklist
   /memory [query]  list or search durable memory fragments
+  /md <file>       render a Markdown file in the terminal
   /worktree        show the session's git worktree and merge instructions
   /exit            leave (alias: /quit)
 !command           run command in the shell (bypasses the agent and sandbox)
@@ -702,6 +718,23 @@ func (u *UI) memory(query string) {
 		return
 	}
 	fmt.Fprint(u.out, memory.FormatList(frags))
+}
+
+// showMarkdown renders a Markdown file (relative to the working directory) in
+// the terminal. It is a convenience viewer for the user, not a tool call, and
+// is not sent to the model.
+func (u *UI) showMarkdown(arg string) {
+	path := strings.TrimSpace(arg)
+	if path == "" {
+		fmt.Fprintln(u.out, "  usage: /md <file>")
+		return
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		fmt.Fprintf(u.out, "  error: %v\n", err)
+		return
+	}
+	u.printMarkdown(string(b))
 }
 
 // worktree shows the session's git worktree and how to merge or remove it.
