@@ -69,8 +69,34 @@ func New(store *session.Store, res *config.Resolved, out io.Writer, tty bool, wa
 }
 
 // SetAgent injects the agent (after it has been built with the UI's
-// Approver).
-func (u *UI) SetAgent(a *agent.Agent) { u.agent = a }
+// Approver). The UI installs itself as the agent's approval gate.
+func (u *UI) SetAgent(a *agent.Agent) {
+	u.agent = a
+	a.SetApprover(u.approve)
+}
+
+// approve asks the user to allow a gated tool call. The answer is read from
+// the terminal; anything but an explicit "y"/"yes" denies, and a note typed
+// after the answer is forwarded to the model as guidance.
+func (u *UI) approve(ctx context.Context, tool, detail string) (agent.Decision, error) {
+	fmt.Fprintf(u.out, "\n  approve %s? %s [y/N] ", tool, oneLine(detail))
+	if !u.in.Scan() {
+		return agent.Decision{}, nil // EOF: deny
+	}
+	answer := strings.TrimSpace(u.in.Text())
+	decision := agent.Decision{}
+	switch lower := strings.ToLower(answer); {
+	case lower == "y" || lower == "yes":
+		decision.Approve = true
+	case strings.HasPrefix(lower, "y ") || strings.HasPrefix(lower, "yes "):
+		// "y <note>": approve, keeping the note for the record.
+		decision.Approve = true
+	case answer != "":
+		// Any other text is a denial carrying a note for the model.
+		decision.Note = answer
+	}
+	return decision, nil
+}
 
 // SetProviderSwitch injects the callback used by /provider. It applies the
 // named provider to the config and to the running agent.

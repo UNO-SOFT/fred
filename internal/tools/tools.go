@@ -9,8 +9,9 @@
 // model-facing name, description and JSON-schema arguments) plus a Run
 // method. Tools that change state or leave the machine (write, edit, bash,
 // web_search, http_fetch, and MCP tools by default) are gated: they
-// require a human approval before they run. The gate is a flag the agent
-// enforces; the tool itself does not ask.
+// require a human approval before they run. The gate is enforced by the
+// agent through IsGated; the tool itself never asks, and an agent with no
+// approver installed denies every gated call (fail-closed).
 package tools
 
 import (
@@ -30,6 +31,25 @@ type Tool interface {
 	// Run executes the tool with the model's JSON arguments object and
 	// returns the result text the agent feeds back to the model.
 	Run(ctx context.Context, args string) (string, error)
+}
+
+// Gated is implemented by tools that change state or leave the machine and
+// therefore require human approval before they run. The agent enforces the
+// gate; a tool itself never asks.
+type Gated interface {
+	// Gate reports whether the tool requires approval.
+	Gate() bool
+}
+
+// IsGated reports whether t requires human approval. A tool that does not
+// implement Gated is treated as gated: fail closed, so a new tool cannot
+// slip past the approval gate by forgetting the method.
+func IsGated(t Tool) bool {
+	g, ok := t.(Gated)
+	if !ok {
+		return true
+	}
+	return g.Gate()
 }
 
 // Registry is an ordered set of tools keyed by name.

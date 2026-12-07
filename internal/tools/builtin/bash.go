@@ -7,6 +7,7 @@ package builtin
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,7 +54,11 @@ func (t *bashTool) Run(ctx context.Context, args string) (string, error) {
 	if a.Timeout != "" {
 		d, err := time.ParseDuration(a.Timeout)
 		if err != nil {
-			return "", fmt.Errorf("bash: invalid timeout %q: %v", a.Timeout, err)
+			if u, err2 := strconv.ParseUint(a.Timeout, 10, 32); err2 == nil {
+				d = time.Second * time.Duration(u)
+			} else {
+				return "", fmt.Errorf("bash: invalid timeout %q: %v", a.Timeout, err)
+			}
 		}
 		timeout = d
 	}

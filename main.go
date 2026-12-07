@@ -148,8 +148,9 @@ func Main() error {
 		return nil
 	}
 
-	// One-shot: no human is present for approvals unless a flag says so, so
-	// approval.noninteractive (default deny — fail-closed).
+	// One-shot: no human is present to approve, so the agent keeps its
+	// default approver (none), which denies every gated call — fail-closed.
+	// Read-only tools still run.
 	a := agent.New(prov, reg, se, res)
 	return oneShotRun(ctx, a, flags.Args())
 }

@@ -66,13 +66,15 @@ func RunMaster(ctx context.Context, p Policy) error {
 		return err
 	}
 	p.RODirs = append(p.RODirs, u.HomeDir,
-		"/dev", "/proc",
+		"/proc",
 		"/etc/profiles",
 		"/bin", "/usr/bin", "/usr/sbin", "/sbin", "/usr/local/bin",
 		"/nix/store", "/nix/var",
 		xdg.ConfigHome, xdg.Home,
 	)
-	p.RWDirs = append(p.RWDirs, os.TempDir(),
+	p.RWDirs = append(p.RWDirs,
+		"/dev", // /dev/null
+		os.TempDir(),
 		xdg.BinHome, xdg.CacheHome, xdg.DataHome, xdg.RuntimeDir, xdg.StateHome,
 	)
 	if cwd != "" {

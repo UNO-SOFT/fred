@@ -34,6 +34,23 @@ func writeProjectCfg(t *testing.T, cwd, body string) {
 	}
 }
 
+// resolve loads the user/project configuration and resolves it, exactly as
+// the program does. Load returns the merged *Config; Resolve returns the
+// runtime *Resolved view whose fields (Provider, ProviderName, APIKey,
+// ProviderLocal, ProviderSource) these tests assert on.
+func resolveCfg(t *testing.T, explicit, cwd, providerName string) *Resolved {
+	t.Helper()
+	cfg, err := Load(context.Background(), explicit, cwd)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	res, err := cfg.Resolve(context.Background(), cwd, providerName)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	return res
+}
+
 func TestLoad_TOMLOnlyAndMerge(t *testing.T) {
 	writeUserCfg(t, `
 [provider]
@@ -46,10 +63,7 @@ base_url = "https://api.openai.com/v1"
 [provider]
 model = "local-model"
 `)
-	res, err := Load(context.Background(), "", cwd)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
+	res := resolveCfg(t, "", cwd, "")
 	if res.Provider.Kind != "openai" {
 		t.Errorf("kind = %q, want openai (inherited from user)", res.Provider.Kind)
 	}
@@ -72,10 +86,7 @@ func TestLoad_YAMLIgnored(t *testing.T) {
 		[]byte("provider:\n  model: should-not-load\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Load(context.Background(), "", cwd)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
+	res := resolveCfg(t, "", cwd, "")
 	if res.Provider.Model != "gpt-4o-mini" {
 		t.Errorf("model = %q, want default (yaml ignored)", res.Provider.Model)
 	}
@@ -106,10 +117,7 @@ model = "llama3"
 base_url = "http://127.0.0.1:11434/v1"
 local_only = true
 `)
-	res, err := Load(context.Background(), "", cwd)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
+	res := resolveCfg(t, "", cwd, "")
 	if !res.ProviderLocal {
 		t.Error("ProviderLocal = false, want true for loopback base_url")
 	}
@@ -138,10 +146,7 @@ model = "llama3"
 base_url = "http://localhost:8080/v1"
 api_key = "inline-key"
 `)
-	res, err := Load(context.Background(), "", cwd)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
+	res := resolveCfg(t, "", cwd, "")
 	if res.APIKey != "inline-key" {
 		t.Errorf("APIKey = %q, want inline-key (inline wins over env)", res.APIKey)
 	}
@@ -196,10 +201,7 @@ func TestMCPGateDefault(t *testing.T) {
 name = "a"
 command = "x"
 `)
-	res, err := Load(context.Background(), "", cwd)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
+	res := resolveCfg(t, "", cwd, "")
 	if !gateEnabled(&res.Cfg.MCPServers[0]) {
 		t.Error("unset gate should be gated by default")
 	}
@@ -212,10 +214,7 @@ name = "b"
 command = "x"
 gate = false
 `)
-	res2, err := Load(context.Background(), "", cwd2)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
+	res2 := resolveCfg(t, "", cwd2, "")
 	if gateEnabled(&res2.Cfg.MCPServers[0]) {
 		t.Error("gate = false should disable the gate")
 	}
@@ -228,10 +227,7 @@ name = "c"
 command = "x"
 gate = true
 `)
-	res3, err := Load(context.Background(), "", cwd3)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
+	res3 := resolveCfg(t, "", cwd3, "")
 	if !gateEnabled(&res3.Cfg.MCPServers[0]) {
 		t.Error("gate = true should be gated")
 	}
@@ -258,10 +254,7 @@ api_key = "cloud-key"
 default = true
 `)
 
-	res, err := Load(context.Background(), "", cwd)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
+	res := resolveCfg(t, "", cwd, "")
 	if res.ProviderName != "cloud" || res.Provider.Model != "gpt-4o-mini" {
 		t.Fatalf("default provider = %s/%s, want cloud/gpt-4o-mini", res.ProviderName, res.Provider.Model)
 	}
@@ -269,7 +262,7 @@ default = true
 		t.Errorf("ProviderNames = %q, want cloud,local", got)
 	}
 
-	res, err = LoadWithProvider(context.Background(), "", cwd, "local")
+	res, err := LoadWithProvider(context.Background(), "", cwd, "local")
 	if err != nil {
 		t.Fatalf("LoadWithProvider: %v", err)
 	}
@@ -303,10 +296,7 @@ model = "llama3"
 base_url = "http://localhost:11434/v1"
 api_key = "local-key"
 `)
-	res, err := Load(context.Background(), "", cwd)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
+	res := resolveCfg(t, "", cwd, "")
 	if res.ProviderName != "local" || res.Provider.Model != "llama3" {
 		t.Fatalf("initial = %s/%s, want local/llama3", res.ProviderName, res.Provider.Model)
 	}
@@ -359,10 +349,7 @@ func TestExplicitConfig(t *testing.T) {
 	if err := os.WriteFile(exp, []byte("[provider]\nmodel = \"explicit-model\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Load(context.Background(), exp, cwd)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
+	res := resolveCfg(t, exp, cwd, "")
 	if res.Provider.Model != "explicit-model" {
 		t.Errorf("model = %q, want explicit-model", res.Provider.Model)
 	}

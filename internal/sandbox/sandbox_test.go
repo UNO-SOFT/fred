@@ -53,9 +53,9 @@ func TestMain(m *testing.M) {
 func newTestRunner(t *testing.T, cwd string) *Runner {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // hermetic: no user config
-	res, err := config.Load(context.Background(), "", cwd)
+	res, err := config.LoadWithProvider(t.Context(), "", cwd, "")
 	if err != nil {
-		t.Fatalf("config.Load: %v", err)
+		t.Fatalf("config.LoadWithProvider: %v", err)
 	}
 	return NewWithBinary(res, childBinary)
 }
@@ -470,7 +470,7 @@ func TestHTTPFetch(t *testing.T) {
 
 	cwd := t.TempDir()
 	r := newTestRunner(t, cwd)
-	res, err := r.Execute(context.Background(), r.WebPolicy([]int{port}), Action{
+	res, err := r.Execute(context.Background(), r.WebPolicy([]uint16{uint16(port)}), Action{
 		Kind: "http",
 		HTTP: HTTPOp{
 			Method: "GET",
@@ -524,7 +524,7 @@ func TestHTTPPortDenied(t *testing.T) {
 	cwd := t.TempDir()
 	r := newTestRunner(t, cwd)
 	// Policy grants only port A; the request targets B.
-	_, err = r.Execute(context.Background(), r.WebPolicy([]int{portAi}), Action{
+	_, err = r.Execute(context.Background(), r.WebPolicy([]uint16{uint16(portAi)}), Action{
 		Kind: "http",
 		HTTP: HTTPOp{Method: "GET", URL: srvB.URL, IPs: ipsToStrings(ipsB)},
 	})
@@ -540,29 +540,6 @@ func ipsToStrings(ips []net.IP) []string {
 		out = append(out, ip.String())
 	}
 	return out
-}
-
-// TestProviderPort checks how model endpoint URLs map to TCP grants.
-func TestProviderPort(t *testing.T) {
-	cases := []struct {
-		base string
-		port uint16
-		ok   bool
-	}{
-		{"http://localhost:8090", 8090, true},
-		{"http://127.0.0.1:11434/v1", 11434, true},
-		{"https://opencode.ai/inference/go/openai/v1", 443, true},
-		{"http://example.com/v1", 80, true},
-		{"unix:///run/model.sock", 0, false},
-		{"", 0, false},
-		{"http://localhost:99999", 0, false},
-	}
-	for _, tc := range cases {
-		port, ok := providerPort(tc.base)
-		if port != tc.port || ok != tc.ok {
-			t.Errorf("providerPort(%q) = %d, %v; want %d, %v", tc.base, port, ok, tc.port, tc.ok)
-		}
-	}
 }
 
 // TestMasterTCPPortsFromConfig checks that the master's network allowlist is
@@ -586,13 +563,13 @@ name = "docs"
 command = "true"
 tcp_ports = [12345]
 `)
-	res, err := config.Load(context.Background(), "", cwd)
+	cfg, err := config.Load(t.Context(), "", cwd)
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
-	got := masterTCPPorts(res)
+	got := cfg.TCPPorts()
 	want := []uint16{443, 8090, 12345}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("masterTCPPorts = %v, want %v", got, want)
+		t.Errorf("TCPPorts = %v, want %v", got, want)
 	}
 }

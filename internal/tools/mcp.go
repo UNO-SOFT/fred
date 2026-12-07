@@ -27,10 +27,14 @@ type MCPTool struct {
 	raw    mcp.Tool
 	server string
 	name   string
+	gated  bool
 }
 
-// NewMCPTools returns one Tool per tool the server advertises.
-func NewMCPTools(server string, list []mcp.Tool, client *mcp.Client) []Tool {
+// NewMCPTools returns one Tool per tool the server advertises. gated is the
+// server's effective gate setting: an unset gate in the config means gated
+// (fail-safe), so an MCP tool only runs without asking when the user
+// explicitly opted out.
+func NewMCPTools(server string, list []mcp.Tool, client *mcp.Client, gated bool) []Tool {
 	out := make([]Tool, 0, len(list))
 	for _, t := range list {
 		out = append(out, &MCPTool{
@@ -38,10 +42,14 @@ func NewMCPTools(server string, list []mcp.Tool, client *mcp.Client) []Tool {
 			raw:    t,
 			name:   MCPName(server, t.Name),
 			client: client,
+			gated:  gated,
 		})
 	}
 	return out
 }
+
+// Gate implements tools.Gated.
+func (t *MCPTool) Gate() bool { return t.gated }
 
 // Spec implements Tool.
 func (t *MCPTool) Spec() provider.ToolSpec {

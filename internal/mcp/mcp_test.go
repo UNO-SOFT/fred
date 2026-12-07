@@ -59,9 +59,9 @@ func newTestClient(t *testing.T, cfg *config.MCPServerConfig) *Client {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // hermetic: no user config
 	cwd := t.TempDir()
-	res, err := config.Load("", cwd)
+	res, err := config.LoadWithProvider(t.Context(), "", cwd, "")
 	if err != nil {
-		t.Fatalf("config.Load: %v", err)
+		t.Fatalf("config.LoadWithProvider: %v", err)
 	}
 	res.ExecRoots = append(res.ExecRoots, filepath.Dir(serverBinary))
 	runner := sandbox.NewWithBinary(res, childBinary)

@@ -46,9 +46,9 @@ func TestMain(m *testing.M) {
 func newStore(t *testing.T, skillDirs []string) (*Store, *sandbox.Runner) {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // hermetic: no user config
-	res, err := config.Load("", t.TempDir())
+	res, err := config.LoadWithProvider(t.Context(), "", t.TempDir(), "")
 	if err != nil {
-		t.Fatalf("config.Load: %v", err)
+		t.Fatalf("config.LoadWithProvider: %v", err)
 	}
 	res.SkillDirs = skillDirs
 	runner := sandbox.NewWithBinary(res, childBinary)

@@ -34,19 +34,41 @@ type Event struct {
 	Detail string // the args, the denial note or the error text
 }
 
-// Agent is one fred conversation against one provider.
-type Agent struct {
-	prov   provider.Provider
-	reg    *tools.Registry
-	se     *session.Session
-	res    *config.Resolved
-	events func(Event)
+// Decision is a human's answer to an approval request.
+type Decision struct {
+	// Approve lets the tool run. The zero value refuses: an approver that
+	// forgets to set it denies, so a bug fails closed.
+	Approve bool
+	// Note, when non-empty, is forwarded to the model as guidance
+	// (<tool_call_denied_with_instructions>). It is only meaningful when
+	// Approve is false.
+	Note string
 }
 
-// New wires an agent over the provider, tool registry and session.
+// Approver asks a human whether a gated tool call may run. detail is the
+// model's arguments; the same text is passed to the Event sink.
+type Approver func(ctx context.Context, tool, detail string) (Decision, error)
+
+// Agent is one fred conversation against one provider.
+type Agent struct {
+	prov     provider.Provider
+	reg      *tools.Registry
+	se       *session.Session
+	res      *config.Resolved
+	events   func(Event)
+	approver Approver
+}
+
+// New wires an agent over the provider, tool registry and session. The
+// agent starts with no approver, so every gated call is denied until
+// SetApprover supplies one (fail-closed).
 func New(prov provider.Provider, reg *tools.Registry, se *session.Session, res *config.Resolved) *Agent {
 	return &Agent{prov: prov, reg: reg, se: se, res: res}
 }
+
+// SetApprover sets the human approval sink consulted for gated tools. A nil
+// approver denies every gated call.
+func (a *Agent) SetApprover(fn Approver) { a.approver = fn }
 
 // OnEvents sets the progress sink (nil = quiet).
 func (a *Agent) OnEvents(fn func(Event)) { a.events = fn }
@@ -146,6 +168,23 @@ func (a *Agent) execute(ctx context.Context, tc provider.ToolCall) string {
 		a.emit(Event{Tool: tc.Name, Kind: "unknown", Detail: tc.Arguments})
 		return fmt.Sprintf("<tool_call_error>unknown tool %q</tool_call_error>", tc.Name)
 	}
+	var note string
+	if tools.IsGated(t) {
+		var err error
+		var ok bool
+		ok, note, err = a.approve(ctx, tc)
+		if err != nil {
+			a.emit(Event{Tool: tc.Name, Kind: "error", Detail: err.Error()})
+			return fmt.Sprintf("<tool_call_error>approval: %s</tool_call_error>", err.Error())
+		}
+		if !ok {
+			a.emit(Event{Tool: tc.Name, Kind: "denied", Detail: note})
+			if note != "" {
+				return fmt.Sprintf("<tool_call_denied_with_instructions>%s</tool_call_denied_with_instructions>", note)
+			}
+			return "<tool_call_denied>"
+		}
+	}
 	a.emit(Event{Tool: tc.Name, Kind: "call", Detail: tc.Arguments})
 	out, err := t.Run(ctx, tc.Arguments)
 	if err != nil {
@@ -153,6 +192,19 @@ func (a *Agent) execute(ctx context.Context, tc provider.ToolCall) string {
 		return fmt.Sprintf("<tool_call_error>%s</tool_call_error>", err.Error())
 	}
 	return out
+}
+
+// approve asks the human about a gated call. With no approver installed the
+// call is denied, so an unwired agent can never run a gated tool.
+func (a *Agent) approve(ctx context.Context, tc provider.ToolCall) (bool, string, error) {
+	if a.approver == nil {
+		return false, "", nil
+	}
+	d, err := a.approver(ctx, tc.Name, tc.Arguments)
+	if err != nil {
+		return false, "", err
+	}
+	return d.Approve, d.Note, nil
 }
 
 func (a *Agent) emit(e Event) {

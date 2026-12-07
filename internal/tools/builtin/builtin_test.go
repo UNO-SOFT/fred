@@ -52,9 +52,9 @@ func newDeps(t *testing.T) *Deps {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // hermetic: no user config
 	cwd := t.TempDir()
-	res, err := config.Load("", cwd)
+	res, err := config.LoadWithProvider(t.Context(), "", cwd, "")
 	if err != nil {
-		t.Fatalf("config.Load: %v", err)
+		t.Fatalf("config.LoadWithProvider: %v", err)
 	}
 	runner := sandbox.NewWithBinary(res, childBinary)
 	return &Deps{Res: res, Runner: runner, Store: skills.New(res, runner)}
@@ -403,7 +403,7 @@ func TestGateFlags(t *testing.T) {
 		"web_search": true, "http_fetch": true,
 	}
 	for _, tl := range All(d) {
-		got := tl.Gate()
+		got := tools.IsGated(tl)
 		w, ok := want[tl.Spec().Name]
 		if !ok {
 			t.Errorf("tool %q: not in expected gate map", tl.Spec().Name)

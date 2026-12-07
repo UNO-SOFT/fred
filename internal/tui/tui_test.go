@@ -5,6 +5,7 @@
 package tui
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"strings"
@@ -406,4 +407,73 @@ func TestModel_ListUsesCommandContext(t *testing.T) {
 		t.Errorf("output = %q, want empty-list notice", out.String())
 	}
 	cancel()
+}
+
+// newApproveUI builds a UI whose input is the given answer text, so the
+// approval gate can be driven without a terminal.
+func newApproveUI(t *testing.T, answer string) (*UI, *strings.Builder) {
+	t.Helper()
+	var out strings.Builder
+	sc := bufio.NewScanner(strings.NewReader(answer))
+	u := &UI{out: &out, in: sc}
+	return u, &out
+}
+
+// An explicit "y"/"yes" approves; anything else denies.
+func TestApprove_Answers(t *testing.T) {
+	cases := []struct {
+		answer  string
+		approve bool
+		note    string
+	}{
+		{"y\n", true, ""},
+		{"Y\n", true, ""},
+		{"yes\n", true, ""},
+		{"y looks fine\n", true, ""},
+		{"\n", false, ""}, // bare Enter denies
+		{"n\n", false, "n"},
+		{"use git rm instead\n", false, "use git rm instead"},
+	}
+	for _, tc := range cases {
+		name := strings.TrimSpace(tc.answer)
+		if name == "" {
+			name = "empty"
+		}
+		t.Run(name, func(t *testing.T) {
+			u, out := newApproveUI(t, tc.answer)
+			d, err := u.approve(t.Context(), "bash", "rm -rf x")
+			if err != nil {
+				t.Fatalf("approve: %v", err)
+			}
+			if d.Approve != tc.approve {
+				t.Errorf("Approve = %v, want %v", d.Approve, tc.approve)
+			}
+			if d.Note != tc.note {
+				t.Errorf("Note = %q, want %q", d.Note, tc.note)
+			}
+			if !strings.Contains(out.String(), "approve bash?") {
+				t.Errorf("prompt = %q, want it to name the tool", out.String())
+			}
+		})
+	}
+}
+
+// EOF on the approval prompt (a closed stdin) denies: fail closed.
+func TestApprove_EOFDenies(t *testing.T) {
+	u, _ := newApproveUI(t, "")
+	d, err := u.approve(t.Context(), "write", `{"path":"x"}`)
+	if err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	if d.Approve {
+		t.Error("EOF approved a gated call; must deny")
+	}
+}
+
+// SetAgent installs the UI as the agent's approver.
+func TestSetAgent_InstallsApprover(t *testing.T) {
+	u, _ := newTestUI(t)
+	if u.agent == nil {
+		t.Fatal("SetAgent did not wire the agent")
+	}
 }
