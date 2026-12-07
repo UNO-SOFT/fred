@@ -297,6 +297,26 @@ func TestLoadWithProvider_Unknown(t *testing.T) {
 	}
 }
 
+// context_window defaults to 128000 and can be set (a negative value
+// disables automatic compaction).
+func TestContextWindow(t *testing.T) {
+	writeUserCfg(t, "")
+	cwd := t.TempDir()
+	if got := resolveCfg(t, "", cwd, "").Provider.ContextWindow; got != 128000 {
+		t.Errorf("default context window = %d, want 128000", got)
+	}
+
+	writeProjectCfg(t, cwd, "[provider]\ncontext_window = 200000\n")
+	if got := resolveCfg(t, "", cwd, "").Provider.ContextWindow; got != 200000 {
+		t.Errorf("context window = %d, want 200000", got)
+	}
+
+	writeProjectCfg(t, cwd, "[provider]\ncontext_window = -1\n")
+	if got := resolveCfg(t, "", cwd, "").Provider.ContextWindow; got != -1 {
+		t.Errorf("context window = %d, want -1 (disabled)", got)
+	}
+}
+
 func TestExplicitConfig(t *testing.T) {
 	writeUserCfg(t, "")
 	cwd := t.TempDir()

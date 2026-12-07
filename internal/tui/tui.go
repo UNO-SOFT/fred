@@ -275,6 +275,10 @@ func (u *UI) eventLine(e agent.Event) {
 	switch e.Kind {
 	case "call":
 		fmt.Fprintf(u.out, "  -> %s %s\n", e.Tool, oneLine(e.Detail))
+	case "compact":
+		fmt.Fprintf(u.out, "  [compact] %s\n", oneLine(e.Detail))
+	case "compacted":
+		fmt.Fprintf(u.out, "  [compact] %s\n", oneLine(e.Detail))
 	case "error":
 		fmt.Fprintf(u.out, "  [error] %s: %s\n", e.Tool, oneLine(e.Detail))
 	case "unknown":
@@ -302,6 +306,8 @@ func (u *UI) command(ctx context.Context, line string) bool {
 		}
 	case "/compact":
 		u.compactContext(ctx, rest)
+	case "/context":
+		u.context()
 	case "/tools":
 		u.tools()
 	case "/model":
@@ -338,7 +344,7 @@ func (u *UI) banner() {
 	for _, w := range u.warnings {
 		fmt.Fprintf(u.out, "  warning     : %s\n", w)
 	}
-	fmt.Fprintf(u.out, "  commands    : /help /tools /model [name] /provider [name] /sessions /resume <id> /clear /compact /exit\n")
+	fmt.Fprintf(u.out, "  commands    : /help /tools /model [name] /provider [name] /sessions /resume <id> /clear /compact /context /exit\n")
 }
 
 func (u *UI) help() {
@@ -354,6 +360,7 @@ terminal, your own responsibility).
   /resume <id>     switch to an existing session
   /clear           clear the conversation context (same session id)
   /compact [note]  summarize the conversation to shrink the context
+  /context         show the estimated context size and compact threshold
   /exit            leave (alias: /quit)
 !command           run command in the shell (bypasses the agent and sandbox)
 `)
@@ -556,6 +563,22 @@ func (u *UI) compactContext(ctx context.Context, note string) {
 	}
 	fmt.Fprintf(u.out, "  context compacted: %d messages → summary (%d chars, %d messages now)\n",
 		before, len(summary), len(u.agent.Session().Messages()))
+}
+
+// context shows the estimated context size and the automatic-compaction
+// threshold. The estimate is approximate: fred has no provider tokenizer.
+func (u *UI) context() {
+	tokens, window := u.agent.ContextStats()
+	if window <= 0 {
+		fmt.Fprintf(u.out, "  context: ~%d tokens (automatic compaction disabled)\n", tokens)
+		return
+	}
+	threshold := window * 80 / 100
+	fmt.Fprintf(u.out, "  context: ~%d tokens of %d (auto-compact at ~%d, %d%%)\n",
+		tokens, window, threshold, tokens*100/window)
+	if tokens > threshold {
+		fmt.Fprintln(u.out, "  over the threshold; the next turn will compact automatically (or use /compact)")
+	}
 }
 
 // oneLine renders a possibly multiline value as a short single line.

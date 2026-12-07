@@ -65,7 +65,11 @@ type ProviderConfig struct {
 	APIKeyCommand []string `json:"api_key_command"`
 	LocalOnly     bool     `json:"local_only"` // fail-closed: base_url must resolve to a local address
 	MaxTokens     int      `json:"max_tokens"`
-	Default       bool     `json:"default"`
+	// ContextWindow is the model's context size in tokens, used to decide
+	// when to compact automatically. Defaults to 128000; a negative value
+	// disables automatic compaction.
+	ContextWindow int  `json:"context_window"`
+	Default       bool `json:"default"`
 }
 
 type SandboxConfig struct {
@@ -313,7 +317,14 @@ func (p *ProviderConfig) applyDefaults() {
 	if p.MaxTokens <= 0 {
 		p.MaxTokens = 8192
 	}
+	if p.ContextWindow == 0 {
+		p.ContextWindow = 128000
+	}
 }
+
+// DefaultContextWindow is the assumed context size (in tokens) when the
+// config does not set provider.context_window. Compaction triggers at 80%.
+const DefaultContextWindow = 128000
 
 func applyDefaults(cfg *Config) {
 	for k, p := range cfg.Providers {

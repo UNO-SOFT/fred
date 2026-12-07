@@ -84,6 +84,7 @@ func (a *Agent) Models(ctx context.Context) ([]provider.ModelInfo, error) {
 // to adapt. Only provider
 // failures, context cancellation and session write failures propagate.
 func (a *Agent) Run(ctx context.Context, input string) (string, error) {
+	a.maybeCompact(ctx)
 	if err := a.se.Append(provider.Message{Role: provider.RoleUser, Content: input}); err != nil {
 		return "", err
 	}
@@ -195,6 +196,80 @@ func transcript(msgs []provider.Message) string {
 	head := compactTranscriptCap / 4
 	tail := compactTranscriptCap - head - len([]rune(marker))
 	return string(r[:head]) + marker + string(r[len(r)-tail:])
+}
+
+// autoCompactPercent is the percentage of the context window at which Run
+// compacts automatically.
+const autoCompactPercent = 80
+
+// ContextStats reports the estimated size of the next request in tokens and
+// the configured context window. A window <= 0 means automatic compaction is
+// disabled. The estimate is deliberately approximate (about four ASCII
+// characters or one non-ASCII rune per token, plus small per-message
+// overhead); fred has no provider tokenizer.
+func (a *Agent) ContextStats() (tokens, window int) {
+	return a.contextTokens(), a.res.Provider.ContextWindow
+}
+
+// contextTokens estimates the tokens of the system prompt, the persisted
+// messages and the tool specs sent with every request.
+func (a *Agent) contextTokens() int {
+	n := estimateTokens(SystemPrompt(a.res))
+	for _, m := range a.se.Messages() {
+		n += messageTokens(m)
+	}
+	for _, s := range a.reg.Specs() {
+		n += 4 + estimateTokens(s.Name) + estimateTokens(s.Description) + estimateTokens(s.Parameters)
+	}
+	return n
+}
+
+// maybeCompact summarizes the conversation when the estimated context has
+// grown past autoCompactPercent of the configured window. It runs before a
+// new user turn is appended, so the new request itself is always sent
+// verbatim. Failures are reported as an event but do not abort the turn: the
+// provider request that follows will report a real context overflow.
+func (a *Agent) maybeCompact(ctx context.Context) {
+	window := a.res.Provider.ContextWindow
+	if window <= 0 {
+		return
+	}
+	threshold := window * autoCompactPercent / 100
+	tokens := a.contextTokens()
+	if tokens <= threshold {
+		return
+	}
+	a.emit(Event{Tool: "context", Kind: "compact",
+		Detail: fmt.Sprintf("estimated %d tokens > %d (window %d); summarizing", tokens, threshold, window)})
+	if _, err := a.Compact(ctx, ""); err != nil {
+		a.emit(Event{Tool: "compaction", Kind: "error", Detail: err.Error()})
+		return
+	}
+	a.emit(Event{Tool: "context", Kind: "compacted",
+		Detail: fmt.Sprintf("estimated %d → %d tokens", tokens, a.contextTokens())})
+}
+
+// estimateTokens approximates a text's token count: one token per four
+// ASCII characters, and one per non-ASCII rune (CJK, Cyrillic, emoji, ...).
+func estimateTokens(s string) int {
+	n := 0
+	for _, r := range s {
+		if r < 0x80 {
+			n++
+		} else {
+			n += 4
+		}
+	}
+	return (n + 3) / 4
+}
+
+// messageTokens estimates one message, including role and tool-call overhead.
+func messageTokens(m provider.Message) int {
+	n := 4 + estimateTokens(m.Content)
+	for _, tc := range m.ToolCalls {
+		n += 8 + estimateTokens(tc.Name) + estimateTokens(tc.Arguments)
+	}
+	return n
 }
 
 // messages returns the request context: the system prompt first (never

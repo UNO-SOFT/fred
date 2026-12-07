@@ -124,6 +124,12 @@ the whole transcript. Optional words after the command guide the summary
 (e.g. `/compact focus on the failing test`). The session id and its files are
 kept; `/clear` removes the context without summarizing it.
 
+Compaction also happens automatically: before a turn, fred estimates the
+context size and, when it exceeds 80% of the configured `context_window`
+(default 128000 tokens), summarizes it first. `/context` shows the estimate
+and the threshold. The estimate is approximate — fred has no tokenizer — and
+`context_window = -1` disables the automatic path.
+
 On a terminal the input line has readline-style editing: arrow keys move the
 cursor / recall earlier lines, Ctrl-A/E jump to line start/end, Ctrl-K/U/W
 kill text, and Ctrl-R searches the history. History is persisted in

@@ -457,6 +457,35 @@ func TestCompact_ErrorSurfaced(t *testing.T) {
 	}
 }
 
+// /context reports the estimated context size against the configured window.
+func TestContext_Command(t *testing.T) {
+	u, _ := newTestUI(t)
+	var out strings.Builder
+	u.out = &out
+	u.res.Provider.ContextWindow = 1000
+	if u.runLine(context.Background(), "/context") {
+		t.Error("/context should not end the loop")
+	}
+	got := out.String()
+	for _, want := range []string{"context: ~", "1000", "auto-compact at"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output %q does not contain %q", got, want)
+		}
+	}
+}
+
+// A disabled window is reported as such.
+func TestContext_Disabled(t *testing.T) {
+	u, _ := newTestUI(t)
+	var out strings.Builder
+	u.out = &out
+	u.res.Provider.ContextWindow = -1
+	u.runLine(context.Background(), "/context")
+	if !strings.Contains(out.String(), "automatic compaction disabled") {
+		t.Errorf("output = %q, want disabled notice", out.String())
+	}
+}
+
 // SetAgent wires the agent into the UI.
 func TestSetAgent_WiresAgent(t *testing.T) {
 	u, _ := newTestUI(t)

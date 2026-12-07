@@ -348,6 +348,108 @@ func TestCompact_EmptyContext(t *testing.T) {
 	}
 }
 
+// When the estimated context exceeds 80% of the window, Run summarizes the
+// history before appending the new user message; the new message stays
+// verbatim.
+func TestAutoCompact_Triggers(t *testing.T) {
+	prov := &fakeProv{resps: []provider.Response{
+		{Content: "summary of earlier work"},
+		{Content: "answer"},
+	}}
+	se := newSession(t)
+	_ = se.Append(provider.Message{Role: provider.RoleUser, Content: "old request"})
+	_ = se.Append(provider.Message{Role: provider.RoleAssistant, Content: "old answer"})
+	res := testRes(t)
+	res.Provider.ContextWindow = 1 // threshold 0: any context triggers
+	a := New(prov, tools.NewRegistry(), se, res)
+	var events []Event
+	a.OnEvents(func(e Event) { events = append(events, e) })
+
+	out, err := a.Run(context.Background(), "new request")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if out != "answer" {
+		t.Errorf("out = %q, want answer", out)
+	}
+	msgs := se.Messages()
+	if len(msgs) != 3 {
+		t.Fatalf("messages = %d, want summary + new request + answer", len(msgs))
+	}
+	if !strings.Contains(msgs[0].Content, "summary of earlier work") {
+		t.Errorf("first message is not the summary: %+v", msgs[0])
+	}
+	if msgs[1].Role != provider.RoleUser || msgs[1].Content != "new request" {
+		t.Errorf("new request not preserved verbatim: %+v", msgs[1])
+	}
+	if msgs[2].Role != provider.RoleAssistant || msgs[2].Content != "answer" {
+		t.Errorf("final answer = %+v", msgs[2])
+	}
+	if len(prov.last.Messages) != 3 ||
+		!strings.Contains(prov.last.Messages[1].Content, "summary of earlier work") ||
+		prov.last.Messages[2].Content != "new request" {
+		t.Errorf("request context = %+v, want system + summary + new request", prov.last.Messages)
+	}
+	var sawCompact bool
+	for _, e := range events {
+		if e.Kind == "compact" {
+			sawCompact = true
+		}
+	}
+	if !sawCompact {
+		t.Errorf("no compact event: %+v", events)
+	}
+}
+
+// Below the threshold Run must not spend an extra provider call.
+func TestAutoCompact_BelowThreshold(t *testing.T) {
+	prov := &fakeProv{resps: []provider.Response{{Content: "ok"}}}
+	se := newSession(t)
+	_ = se.Append(provider.Message{Role: provider.RoleUser, Content: "small"})
+	a := New(prov, tools.NewRegistry(), se, testRes(t))
+
+	if _, err := a.Run(context.Background(), "hi"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if prov.calls != 1 {
+		t.Errorf("provider calls = %d, want 1 (no compaction)", prov.calls)
+	}
+}
+
+// A negative context_window disables automatic compaction.
+func TestAutoCompact_Disabled(t *testing.T) {
+	prov := &fakeProv{resps: []provider.Response{{Content: "ok"}}}
+	se := newSession(t)
+	_ = se.Append(provider.Message{Role: provider.RoleUser, Content: strings.Repeat("x", 10000)})
+	res := testRes(t)
+	res.Provider.ContextWindow = -1
+	a := New(prov, tools.NewRegistry(), se, res)
+
+	if _, err := a.Run(context.Background(), "hi"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if prov.calls != 1 {
+		t.Errorf("provider calls = %d, want 1 (compaction disabled)", prov.calls)
+	}
+}
+
+// ContextStats reports a positive estimate and the configured window.
+func TestContextStats(t *testing.T) {
+	se := newSession(t)
+	_ = se.Append(provider.Message{Role: provider.RoleUser, Content: strings.Repeat("x", 400)})
+	res := testRes(t)
+	res.Provider.ContextWindow = 1000
+	a := New(&fakeProv{}, tools.NewRegistry(), se, res)
+
+	tokens, window := a.ContextStats()
+	if window != 1000 {
+		t.Errorf("window = %d, want 1000", window)
+	}
+	if tokens < 100 {
+		t.Errorf("tokens = %d, want at least the 400-char message's estimate", tokens)
+	}
+}
+
 // A huge transcript is elided in the middle, keeping head and tail.
 func TestTranscript_ElidesMiddle(t *testing.T) {
 	big := strings.Repeat("a", compactTranscriptCap)

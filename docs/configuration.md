@@ -20,6 +20,14 @@ an error (typo protection).
 | `api_key_env` | `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` | env var holding the key |
 | `local_only` | `false` | fail-closed: the resolved `base_url` must be a local address |
 | `max_tokens` | `8192` | request token budget |
+| `context_window` | `128000` | model context size in tokens, used for automatic compaction; set to `-1` to disable |
+
+Before each user turn fred estimates the context size (system prompt,
+messages and tool specs) and, when it exceeds 80% of `context_window`,
+summarizes the conversation and replaces the context with the summary.
+`/compact` does the same on demand; `/context` shows the current estimate.
+The estimate is approximate: fred has no endpoint tokenizer, so it assumes
+about four ASCII characters (or one non-ASCII rune) per token.
 
 `local_only = true` makes fred refuse to start in that directory unless the
 base URL is local: a `unix` socket, a hostname that resolves to loopback,
