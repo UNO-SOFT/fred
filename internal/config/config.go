@@ -42,33 +42,33 @@ import (
 
 // Config is the fully merged fred configuration.
 type Config struct {
-	Sandbox        SandboxConfig             `json:"sandbox"`
-	Bash           BashConfig                `json:"bash"`
-	Skills         SkillsConfig              `json:"skills"`
-	MCPServers     []MCPServerConfig         `json:"mcp_servers"`
 	Providers      map[string]ProviderConfig `json:"providers"`
-	Provider       ProviderConfig            `json:"provider"` // legacy single [provider] table
-	Web            WebConfig                 `json:"web"`
-	Autorouter     AutorouterConfig          `json:"autorouter"`
-	Worktree       WorktreeConfig            `json:"worktree"`
 	providerSource string
+	Sandbox        SandboxConfig     `json:"sandbox"`
+	Bash           BashConfig        `json:"bash"`
+	Skills         SkillsConfig      `json:"skills"`
+	MCPServers     []MCPServerConfig `json:"mcp_servers"`
+	Worktree       WorktreeConfig    `json:"worktree"`
+	Web            WebConfig         `json:"web"`
+	Autorouter     AutorouterConfig  `json:"autorouter"`
+	Provider       ProviderConfig    `json:"provider"` // legacy single [provider] table
 }
 
 // WorktreeConfig controls per-session git worktrees. When enabled, a new or
 // resumed session runs in its own worktree under Dir (default: the fred data
 // directory); merging the branch back is left to the user.
 type WorktreeConfig struct {
-	Enabled bool   `json:"enabled"`
 	Dir     string `json:"dir"`
+	Enabled bool   `json:"enabled"`
 }
 
 // AutorouterConfig makes every turn first ask a small model how hard the
 // request is. Easy requests (difficulty below Threshold) are answered by the
 // small model; hard ones by the configured provider model.
 type AutorouterConfig struct {
-	Enabled   bool   `json:"enabled"`
 	Model     string `json:"model"`
 	Threshold int    `json:"threshold"` // difficulty 1..5; default 3
+	Enabled   bool   `json:"enabled"`
 }
 
 // ProviderConfig selects and pins the LLM endpoint.
@@ -82,12 +82,12 @@ type ProviderConfig struct {
 	APIKey        string   `json:"api_key"`     // inline key (optional; preferred over api_key_env when set)
 	APIKeyEnv     string   `json:"api_key_env"` // env var holding the key (default per kind)
 	APIKeyCommand []string `json:"api_key_command"`
-	LocalOnly     bool     `json:"local_only"` // fail-closed: base_url must resolve to a local address
 	MaxTokens     int      `json:"max_tokens"`
 	// ContextWindow is the model's context size in tokens, used to decide
 	// when to compact automatically. Defaults to 128000; a negative value
 	// disables automatic compaction.
 	ContextWindow int  `json:"context_window"`
+	LocalOnly     bool `json:"local_only"` // fail-closed: base_url must resolve to a local address
 	Default       bool `json:"default"`
 }
 
@@ -132,12 +132,18 @@ type MCPServerConfig struct {
 
 // Resolved is the validated, absolute-path form of Config used at runtime.
 type Resolved struct {
-	Cwd    string
-	APIKey string
+	// Worktree is set when this session runs in its own git worktree.
+	Worktree *WorktreeInfo
+	Cwd      string
+	APIKey   string
 
 	// Provider banner / locality (for the startup banner and fail-closed).
 	ProviderURL    string
 	ProviderSource string // "explicit --config", "project .fred.toml", "user config", or "default"
+
+	// ProviderName is the name of the selected provider in Cfg.Providers
+	// ("default" when no named table was used).
+	ProviderName string
 
 	ReadRoots   []string // absolute, deduped
 	WriteRoots  []string // absolute, deduped
@@ -153,12 +159,6 @@ type Resolved struct {
 	APIKeyPresent bool
 
 	ProviderLocal bool
-	// ProviderName is the name of the selected provider in Cfg.Providers
-	// ("default" when no named table was used).
-	ProviderName string
-
-	// Worktree is set when this session runs in its own git worktree.
-	Worktree *WorktreeInfo
 }
 
 // WorktreeInfo describes the git worktree backing a session.

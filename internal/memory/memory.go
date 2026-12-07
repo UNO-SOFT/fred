@@ -55,18 +55,18 @@ var relationKinds = map[string]bool{
 
 // Fragment is one durable memory entry.
 type Fragment struct {
-	ID        string    `json:"id"`
-	Type      string    `json:"type"`
-	Title     string    `json:"title"`
-	Content   string    `json:"content"`
-	Tags      []string  `json:"tags,omitempty"`
-	Created   time.Time `json:"created"`
-	Updated   time.Time `json:"updated"`
-	Uses      int       `json:"uses,omitempty"`
-	Successes int       `json:"successes,omitempty"`
-	Failures  int       `json:"failures,omitempty"`
+	Created time.Time `json:"created"`
+	Updated time.Time `json:"updated"`
+	ID      string    `json:"id"`
+	Type    string    `json:"type"`
+	Title   string    `json:"title"`
+	Content string    `json:"content"`
 	// Scope is set when a fragment is read; it is not part of the file.
-	Scope Scope `json:"-"`
+	Scope     Scope    `json:"-"`
+	Tags      []string `json:"tags,omitempty"`
+	Uses      int      `json:"uses,omitempty"`
+	Successes int      `json:"successes,omitempty"`
+	Failures  int      `json:"failures,omitempty"`
 }
 
 // Relation links two fragments ("supports", "contradicts", "supersedes" or

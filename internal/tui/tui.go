@@ -48,9 +48,7 @@ type UI struct {
 	// rl is the readline instance used on a terminal. It is nil when the
 	// input is not a terminal (or readline could not be initialized); the
 	// scanner path is used then.
-	rl       *readline.Instance
-	warnings []string
-	tty      bool
+	rl *readline.Instance
 	// shell runs a "!command" escape line. It defaults to the real shell
 	// wired to os.Stdin/Stdout/Stderr; tests may replace it.
 	shell func(cmd string) error
@@ -62,7 +60,9 @@ type UI struct {
 	listModels func(context.Context) ([]provider.ModelInfo, error)
 	// compact summarizes and replaces the current conversation context.
 	// It is injected from main and replaceable in tests.
-	compact func(context.Context, string) (string, error)
+	compact  func(context.Context, string) (string, error)
+	warnings []string
+	tty      bool
 }
 
 // New returns a UI reading from stdin and writing to out. warnings (e.g. an

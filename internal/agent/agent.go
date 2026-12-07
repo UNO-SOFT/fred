@@ -47,10 +47,10 @@ type Agent struct {
 	se        *session.Session
 	res       *config.Resolved
 	events    func(Event)
-	sysPrompt string // overrides SystemPrompt when non-empty (subagents)
 	route     RouteFunc
-	turnModel string // model chosen for the current turn
 	memory    *memory.Store
+	sysPrompt string // overrides SystemPrompt when non-empty (subagents)
+	turnModel string // model chosen for the current turn
 }
 
 // New wires an agent over the provider, tool registry and session.
