@@ -118,6 +118,12 @@ discover and load them with `list_skills` / `load_skill`.
 
 `/help` `/tools` `/model [name]` `/provider [name]` `/sessions` `/resume <id>` `/clear` `/exit`
 
+On a terminal the input line has readline-style editing: arrow keys move the
+cursor / recall earlier lines, Ctrl-A/E jump to line start/end, Ctrl-K/U/W
+kill text, and Ctrl-R searches the history. History is persisted in
+`$XDG_STATE_HOME/fred/history` (or `~/.local/state/fred/history`), so lines
+from previous runs are available too.
+
 Multiple endpoints can be configured as `[providers.<name>]` tables; one is
 marked `default = true`. In interactive mode, `/provider` lists them and
 `/provider <name>` switches the active endpoint for the rest of the session

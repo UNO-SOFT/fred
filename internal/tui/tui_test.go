@@ -7,6 +7,8 @@ package tui
 import (
 	"context"
 	"errors"
+	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -413,5 +415,47 @@ func TestSetAgent_WiresAgent(t *testing.T) {
 	u, _ := newTestUI(t)
 	if u.agent == nil {
 		t.Fatal("SetAgent did not wire the agent")
+	}
+}
+
+// The readline history lives under $XDG_STATE_HOME (or ~/.local/state).
+func TestHistoryFile_HonorsXDGStateHome(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", dir)
+	want := filepath.Join(dir, "fred", "history")
+	if got := historyFile(); got != want {
+		t.Errorf("historyFile() = %q, want %q", got, want)
+	}
+}
+
+// newReadline configures a persistent history and the fred prompt.
+func TestNewReadline_Config(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", dir)
+	var out strings.Builder
+	rl, err := newReadline(io.NopCloser(strings.NewReader("")), &out)
+	if err != nil {
+		t.Fatalf("newReadline: %v", err)
+	}
+	defer rl.Close()
+	if got, want := rl.Config.Prompt, "fred> "; got != want {
+		t.Errorf("prompt = %q, want %q", got, want)
+	}
+	if got, want := rl.Config.HistoryFile, filepath.Join(dir, "fred", "history"); got != want {
+		t.Errorf("history file = %q, want %q", got, want)
+	}
+	if rl.Config.HistoryLimit <= 0 {
+		t.Errorf("history limit = %d, want > 0", rl.Config.HistoryLimit)
+	}
+}
+
+// Without a terminal the UI keeps the scanner and never touches readline.
+func TestNew_NonTTYUsesScanner(t *testing.T) {
+	u, _ := newTestUI(t)
+	if u.rl != nil {
+		t.Error("non-TTY UI created a readline instance")
+	}
+	if u.in == nil {
+		t.Error("non-TTY UI has no scanner")
 	}
 }

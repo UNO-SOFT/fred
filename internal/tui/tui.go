@@ -4,7 +4,9 @@
 
 // Package tui is fred's plain-ANSI chat UI. It is deliberately simple: a
 // line-at-a-time prompt, a banner, and a few /commands. No screen
-// management, no dependencies beyond the standard library.
+// management. On a terminal the input line is edited with readline-style
+// bindings (cursor movement, history recall, Ctrl-A/E/U/K/W, ...) and the
+// history is persisted between runs.
 //
 // Every user line (that is not a /command) is one agent turn: the model may
 // answer directly or run tool calls.
@@ -18,8 +20,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/chzyer/readline"
 
 	"github.com/UNO-SOFT/fred/internal/agent"
 	"github.com/UNO-SOFT/fred/internal/config"
@@ -33,11 +38,15 @@ const version = "0.1.0"
 
 // UI is one interactive session.
 type UI struct {
-	out      io.Writer
-	agent    *agent.Agent
-	store    *session.Store
-	res      *config.Resolved
-	in       *bufio.Scanner
+	out   io.Writer
+	agent *agent.Agent
+	store *session.Store
+	res   *config.Resolved
+	in    *bufio.Scanner
+	// rl is the readline instance used on a terminal. It is nil when the
+	// input is not a terminal (or readline could not be initialized); the
+	// scanner path is used then.
+	rl       *readline.Instance
 	warnings []string
 	tty      bool
 	// shell runs a "!command" escape line. It defaults to the real shell
@@ -57,7 +66,7 @@ type UI struct {
 func New(store *session.Store, res *config.Resolved, out io.Writer, tty bool, warnings ...string) *UI {
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024) // tolerate long pasted lines
-	return &UI{
+	u := &UI{
 		store:    store,
 		res:      res,
 		in:       sc,
@@ -66,6 +75,51 @@ func New(store *session.Store, res *config.Resolved, out io.Writer, tty bool, wa
 		warnings: warnings,
 		shell:    defaultShell,
 	}
+	if tty {
+		// A readline instance gives cursor movement, history recall and
+		// the usual emacs bindings. If it cannot initialize (e.g. a
+		// strange terminal), keep the plain scanner instead of failing.
+		if rl, err := newReadline(os.Stdin, out); err == nil {
+			u.rl = rl
+		}
+	}
+	return u
+}
+
+// historyFile is the persistent readline history path: $XDG_STATE_HOME/fred/
+// history, or ~/.local/state/fred/history. An empty string disables the
+// persistent history (the in-memory history still works).
+func historyFile() string {
+	dir := os.Getenv("XDG_STATE_HOME")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		dir = filepath.Join(home, ".local", "state")
+	}
+	return filepath.Join(dir, "fred", "history")
+}
+
+// newReadline builds the readline instance for the interactive prompt. The
+// history directory is created best-effort; readline silently keeps only an
+// in-memory history when the file cannot be opened.
+func newReadline(stdin io.ReadCloser, out io.Writer) (*readline.Instance, error) {
+	hist := historyFile()
+	if hist != "" {
+		_ = os.MkdirAll(filepath.Dir(hist), 0o700)
+	}
+	return readline.NewEx(&readline.Config{
+		Prompt:            "fred> ",
+		HistoryFile:       hist,
+		HistoryLimit:      2000,
+		HistorySearchFold: true,
+		InterruptPrompt:   "^C",
+		EOFPrompt:         "",
+		Stdin:             stdin,
+		Stdout:            out,
+		Stderr:            out,
+	})
 }
 
 // SetAgent injects the agent.
@@ -84,16 +138,16 @@ func (u *UI) SetModelLister(fn func(context.Context) ([]provider.ModelInfo, erro
 // Run starts the interactive loop under ctx; it returns on /exit, /quit or
 // EOF (piped stdin).
 func (u *UI) Run(ctx context.Context) {
+	if u.rl != nil {
+		defer u.rl.Close()
+	}
 	u.banner()
 	for {
-		if u.tty {
-			fmt.Fprint(u.out, "fred> ")
-		}
-		if !u.in.Scan() {
-			fmt.Fprintln(u.out) // clean break on EOF
+		line, ok := u.read()
+		if !ok {
 			return
 		}
-		line := strings.TrimSpace(u.in.Text())
+		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
@@ -101,6 +155,34 @@ func (u *UI) Run(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// read reads one input line. On a terminal it uses readline (which prints
+// the prompt itself); otherwise it reads from the scanner. ok is false on
+// EOF or /exit-worthy terminal state.
+func (u *UI) read() (line string, ok bool) {
+	if u.rl != nil {
+		s, err := u.rl.Readline()
+		if err != nil {
+			if errors.Is(err, readline.ErrInterrupt) {
+				// Ctrl-C at the prompt aborts the current line, not the
+				// session: print a newline and prompt again.
+				fmt.Fprintln(u.out)
+				return "", true
+			}
+			fmt.Fprintln(u.out) // clean break on EOF
+			return "", false
+		}
+		return s, true
+	}
+	if u.tty {
+		fmt.Fprint(u.out, "fred> ")
+	}
+	if !u.in.Scan() {
+		fmt.Fprintln(u.out) // clean break on EOF
+		return "", false
+	}
+	return u.in.Text(), true
 }
 
 // runLine dispatches one non-empty line and reports whether the loop should
@@ -441,14 +523,6 @@ func (u *UI) resume(id string) {
 	}
 	u.agent.SetSession(se)
 	fmt.Fprintf(u.out, "  resumed %s (%d messages, model %s)\n", se.ID, len(se.Messages()), se.Model())
-}
-
-// nextLine reads one line of input, or "" on EOF.
-func (u *UI) nextLine() string {
-	if !u.in.Scan() {
-		return ""
-	}
-	return u.in.Text()
 }
 
 // oneLine renders a possibly multiline value as a short single line.
