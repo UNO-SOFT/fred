@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -41,6 +42,23 @@ import (
 // UDP networking (V10+) and thread-sync (V8+) are deliberately not
 // required, so the policy works on older kernels too.
 var landlockABI = landlock.V4
+
+// RunMaster runs the sandboxed master constrained to $HOME.
+func RunMaster(p Policy) error {
+	var rules []landlock.Rule
+	u, err := user.Current()
+	if err != nil {
+		return err
+	}
+	p.RODirs = append(p.RODirs, u.HomeDir,
+		"/bin", "/usr/bin", "/usr/sbin", "/sbin", "/usr/local/bin",
+		"/nix/store", "/nix/var",
+	)
+	rules = append(rules, landlock.RODirs(p.RODirs...).IgnoreIfMissing())
+	p.RWDirs = append(p.RWDirs, os.TempDir())
+	rules = append(rules, landlock.RWDirs(p.RWDirs...).IgnoreIfMissing())
+	return landlockABI.Restrict(rules...)
+}
 
 // RunChild runs the sandboxed child for one tool call. It is called by
 // cmd/fred when the binary starts with the hidden "__sandbox-run"

@@ -30,6 +30,8 @@ import (
 	"os/signal"
 	"strings"
 
+	"github.com/adrg/xdg"
+
 	"github.com/UNO-SOFT/fred/internal/agent"
 	"github.com/UNO-SOFT/fred/internal/config"
 	"github.com/UNO-SOFT/fred/internal/provider"
@@ -53,15 +55,23 @@ func main() {
 }
 
 func run() int {
-	fs := flag.NewFlagSet("fred", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	configPath := fs.String("config", "", "explicit TOML config file (highest precedence)")
-	oneShot := fs.Bool("p", false, "one-shot: run the prompt (args or stdin) and exit")
-	oneShotAlias := fs.Bool("print", false, "same as -p")
-	resumeID := fs.String("resume", "", "resume the session with this id")
-	showVersion := fs.Bool("version", false, "print the version and exit")
-	fs.Usage = usage
-	if err := fs.Parse(os.Args[1:]); err != nil {
+	if err := sandbox.RunMaster(sandbox.Policy{
+		RODirs: []string{xdg.Home},
+		RWDirs: []string{xdg.BinHome, xdg.CacheHome, xdg.ConfigHome, xdg.DataHome, xdg.RuntimeDir, xdg.StateHome},
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "fred: cannot lock master process: %+v", err)
+		return 1
+	}
+
+	flags := flag.NewFlagSet("fred", flag.ContinueOnError)
+	flags.SetOutput(os.Stderr)
+	configPath := flags.String("config", "", "explicit TOML config file (highest precedence)")
+	oneShot := flags.Bool("p", false, "one-shot: run the prompt (args or stdin) and exit")
+	oneShotAlias := flags.Bool("print", false, "same as -p")
+	resumeID := flags.String("resume", "", "resume the session with this id")
+	showVersion := flags.Bool("version", false, "print the version and exit")
+	flags.Usage = usage
+	if err := flags.Parse(os.Args[1:]); err != nil {
 		return 2
 	}
 	if *showVersion {
@@ -116,7 +126,7 @@ func run() int {
 	}
 
 	tty := isTTY(os.Stdin)
-	oneShotMode := *oneShot || *oneShotAlias || len(fs.Args()) > 0 || !tty
+	oneShotMode := *oneShot || *oneShotAlias || len(flags.Args()) > 0 || !tty
 
 	if !oneShotMode {
 		ui := tui.New(store, res, os.Stdout, true, warnings...)
@@ -129,7 +139,7 @@ func run() int {
 	// One-shot: no human is present for approvals unless a flag says so, so
 	// approval.noninteractive (default deny — fail-closed).
 	a := agent.New(prov, reg, se, res)
-	return oneShotRun(ctx, a, fs.Args())
+	return oneShotRun(ctx, a, flags.Args())
 }
 
 // oneShotRun executes a single turn and exits: the prompt comes from the
