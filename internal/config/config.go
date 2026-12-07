@@ -18,11 +18,14 @@
 package config
 
 import (
+	"bytes"
+	"context"
 	"encoding/json/v2"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -32,12 +35,12 @@ import (
 
 // Config is the fully merged fred configuration.
 type Config struct {
-	Sandbox    SandboxConfig     `json:"sandbox"`
-	Bash       BashConfig        `json:"bash"`
-	Skills     SkillsConfig      `json:"skills"`
-	MCPServers []MCPServerConfig `json:"mcp_servers"`
-	Provider   ProviderConfig    `json:"provider"`
-	Web        WebConfig         `json:"web"`
+	Sandbox    SandboxConfig             `json:"sandbox"`
+	Bash       BashConfig                `json:"bash"`
+	Skills     SkillsConfig              `json:"skills"`
+	MCPServers []MCPServerConfig         `json:"mcp_servers"`
+	Providers  map[string]ProviderConfig `json:"providers"`
+	Web        WebConfig                 `json:"web"`
 }
 
 // ProviderConfig selects and pins the LLM endpoint.
@@ -45,13 +48,15 @@ type Config struct {
 // A project .fred.toml may set all of these to force one codebase onto a
 // specific (local) provider, overriding the user-level default.
 type ProviderConfig struct {
-	Kind      string `json:"kind"` // "openai" or "anthropic"
-	Model     string `json:"model"`
-	BaseURL   string `json:"base_url"`    // endpoint; set to a local address for local models
-	APIKey    string `json:"api_key"`     // inline key (optional; preferred over api_key_env when set)
-	APIKeyEnv string `json:"api_key_env"` // env var holding the key (default per kind)
-	LocalOnly bool   `json:"local_only"`  // fail-closed: base_url must resolve to a local address
-	MaxTokens int    `json:"max_tokens"`
+	Kind          string `json:"kind"` // "openai" or "anthropic"
+	Model         string `json:"model"`
+	BaseURL       string `json:"base_url"`    // endpoint; set to a local address for local models
+	APIKey        string `json:"api_key"`     // inline key (optional; preferred over api_key_env when set)
+	APIKeyEnv     string `json:"api_key_env"` // env var holding the key (default per kind)
+	APIKeyCommand string `json:"api_key_command"`
+	LocalOnly     bool   `json:"local_only"` // fail-closed: base_url must resolve to a local address
+	MaxTokens     int    `json:"max_tokens"`
+	Default       bool   `json:"default"`
 }
 
 type SandboxConfig struct {
@@ -122,7 +127,7 @@ type Resolved struct {
 //
 // The order of sources is lowest to highest precedence:
 // user file, project file, explicit file.
-func Load(explicit string, cwd string) (*Resolved, error) {
+func Load(ctx context.Context, explicit string, cwd string) (*Resolved, error) {
 	userDir := userConfigDir()
 
 	userMap := map[string]any{}
@@ -165,7 +170,7 @@ func Load(explicit string, cwd string) (*Resolved, error) {
 	if err := validate(&cfg); err != nil {
 		return nil, err
 	}
-	res, err := resolve(&cfg, cwd)
+	res, err := resolve(ctx, &cfg, cwd)
 	if err != nil {
 		return nil, err
 	}
@@ -236,27 +241,35 @@ func deepMerge(a, b map[string]any) map[string]any {
 	return out
 }
 
+func (p *ProviderConfig) applyDefaults() {
+	if p.Kind == "" {
+		p.Kind = "openai"
+	}
+	if p.APIKeyEnv == "" {
+		if p.Kind == "anthropic" {
+			p.APIKeyEnv = "ANTHROPIC_API_KEY"
+		} else {
+			p.APIKeyEnv = "OPENAI_API_KEY"
+		}
+	}
+	if p.Model == "" {
+		if p.Kind == "anthropic" {
+			p.Model = "claude-sonnet-4-20250514"
+		} else {
+			p.Model = "gpt-4o-mini"
+		}
+	}
+	if p.MaxTokens <= 0 {
+		p.MaxTokens = 8192
+	}
+}
+
 func applyDefaults(cfg *Config) {
-	if cfg.Provider.Kind == "" {
-		cfg.Provider.Kind = "openai"
+	for k, p := range cfg.Providers {
+		p.applyDefaults()
+		cfg.Providers[k] = p
 	}
-	if cfg.Provider.APIKeyEnv == "" {
-		if cfg.Provider.Kind == "anthropic" {
-			cfg.Provider.APIKeyEnv = "ANTHROPIC_API_KEY"
-		} else {
-			cfg.Provider.APIKeyEnv = "OPENAI_API_KEY"
-		}
-	}
-	if cfg.Provider.Model == "" {
-		if cfg.Provider.Kind == "anthropic" {
-			cfg.Provider.Model = "claude-sonnet-4-20250514"
-		} else {
-			cfg.Provider.Model = "gpt-4o-mini"
-		}
-	}
-	if cfg.Provider.MaxTokens <= 0 {
-		cfg.Provider.MaxTokens = 8192
-	}
+
 	if cfg.Bash.Timeout == "" {
 		cfg.Bash.Timeout = "120s"
 	}
@@ -274,23 +287,36 @@ func applyDefaults(cfg *Config) {
 	}
 }
 
-func validate(cfg *Config) error {
-	switch cfg.Provider.Kind {
+func (p ProviderConfig) validate() error {
+	switch p.Kind {
 	case "openai", "anthropic":
 	default:
-		return fmt.Errorf("config: provider.kind must be \"openai\" or \"anthropic\", got %q", cfg.Provider.Kind)
+		return fmt.Errorf("config: provider.kind must be \"openai\" or \"anthropic\", got %q", p.Kind)
 	}
-	if cfg.Provider.Model == "" {
+	if p.Model == "" {
 		return fmt.Errorf("config: provider.model is required")
 	}
-	if cfg.Provider.LocalOnly {
-		if cfg.Provider.BaseURL == "" {
+	if p.LocalOnly {
+		if p.BaseURL == "" {
 			return fmt.Errorf("config: provider.local_only = true requires provider.base_url to be set to a local address")
 		}
-		if !isLocalURL(cfg.Provider.BaseURL) {
-			return fmt.Errorf("config: provider.local_only = true but base_url %q is not a local address; refusing to run", cfg.Provider.BaseURL)
+		if !isLocalURL(p.BaseURL) {
+			return fmt.Errorf("config: provider.local_only = true but base_url %q is not a local address; refusing to run", p.BaseURL)
 		}
 	}
+	return nil
+}
+
+func validate(cfg *Config) error {
+	if len(cfg.Providers) == 0 {
+		return fmt.Errorf("config: at least one provider is required")
+	}
+	for k, p := range cfg.Providers {
+		if err := p.validate(); err != nil {
+			return fmt.Errorf("%s: %w", k, err)
+		}
+	}
+
 	for _, r := range append(append([]string{}, cfg.Sandbox.ReadRoots...), cfg.Sandbox.WriteRoots...) {
 		if r == "/" {
 			return fmt.Errorf("config: root %q is not allowed (refusing to grant whole-filesystem access)", r)
@@ -352,9 +378,24 @@ func isLocalURL(base string) bool {
 	return false
 }
 
+func (p *ProviderConfig) resolve(ctx context.Context) {
+	if p.APIKey != "" {
+		return
+	}
+	// API key: inline key wins, else the named environment variable.
+	if p.APIKey = os.Getenv(p.APIKeyEnv); p.APIKey != "" {
+		return
+	}
+	if p.APIKeyCommand == "" {
+		return
+	}
+	b, _ := exec.CommandContext(ctx, p.APIKeyCommand).Output()
+	p.APIKey = string(bytes.TrimSpace(b))
+}
+
 // resolve turns relative paths into absolute ones (relative to cwd) and
 // parses durations.
-func resolve(cfg *Config, cwd string) (*Resolved, error) {
+func resolve(ctx context.Context, cfg *Config, cwd string) (*Resolved, error) {
 	abs := func(p string) (string, error) {
 		if p == "" {
 			return "", fmt.Errorf("empty path")
@@ -475,15 +516,14 @@ func resolve(cfg *Config, cwd string) (*Resolved, error) {
 		return nil, fmt.Errorf("config: web.fetch_timeout: %v", err)
 	}
 
-	// API key: inline key wins, else the named environment variable.
-	key := cfg.Provider.APIKey
-	if key == "" {
-		key = os.Getenv(cfg.Provider.APIKeyEnv)
+	for _, p := range cfg.Providers {
+		p.resolve(ctx)
 	}
+	p := cfg.defaultProvider()
 	res := &Resolved{
 		Cfg:           *cfg,
 		Cwd:           cwd,
-		Provider:      cfg.Provider,
+		Provider:      p,
 		ReadRoots:     readRoots,
 		WriteRoots:    writeRoots,
 		ExecRoots:     execRoots,
@@ -491,10 +531,27 @@ func resolve(cfg *Config, cwd string) (*Resolved, error) {
 		SkillDirs:     skillRoots,
 		BashTimeout:   bt,
 		WebTimeout:    wt,
-		APIKey:        key,
-		APIKeyPresent: key != "",
-		ProviderURL:   cfg.Provider.BaseURL,
-		ProviderLocal: cfg.Provider.BaseURL != "" && isLocalURL(cfg.Provider.BaseURL),
+		APIKey:        p.APIKey,
+		APIKeyPresent: p.APIKey != "",
+		ProviderURL:   p.BaseURL,
+		ProviderLocal: p.BaseURL != "" && isLocalURL(p.BaseURL),
 	}
 	return res, nil
+}
+
+func (cfg *Config) defaultProvider() ProviderConfig {
+	for _, p := range cfg.Providers {
+		if p.Default {
+			return p
+		}
+	}
+	for _, p := range cfg.Providers {
+		if p.BaseURL != "" && isLocalURL(p.BaseURL) {
+			return p
+		}
+	}
+	for _, p := range cfg.Providers {
+		return p
+	}
+	return ProviderConfig{}
 }

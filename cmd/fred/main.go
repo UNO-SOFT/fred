@@ -22,13 +22,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
+	"time"
 
 	"github.com/adrg/xdg"
 
@@ -55,10 +58,30 @@ func main() {
 }
 
 func run() int {
-	if err := sandbox.RunMaster(sandbox.Policy{
+	ctx := context.Background()
+	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt)
+	defer cancel()
+	p := sandbox.Policy{
 		RODirs: []string{xdg.Home},
-		RWDirs: []string{xdg.BinHome, xdg.CacheHome, xdg.ConfigHome, xdg.DataHome, xdg.RuntimeDir, xdg.StateHome},
-	}); err != nil {
+		RWDirs: []string{xdg.BinHome, xdg.RuntimeDir,
+			xdg.CacheHome, xdg.ConfigHome, xdg.DataHome, xdg.StateHome,
+		},
+	}
+	{
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		b, _ := exec.CommandContext(ctx, "go", "env").Output()
+		cancel()
+		for line := range bytes.SplitSeq(b, []byte("\n")) {
+			if k, v, ok := bytes.Cut(line, []byte("=")); ok && len(v) != 0 {
+				if bytes.HasSuffix(k, []byte("CACHE")) || bytes.Equal(k, []byte("GOBIN")) {
+					p.RWDirs = append(p.RWDirs, string(v))
+				} else if bytes.Equal(k, []byte("GOROOT")) || bytes.Equal(k, []byte("GOPATH")) {
+					p.RODirs = append(p.RODirs, string(v))
+				}
+			}
+		}
+	}
+	if err := sandbox.RunMaster(p); err != nil {
 		fmt.Fprintf(os.Stderr, "fred: cannot lock master process: %+v", err)
 		return 1
 	}
@@ -84,7 +107,7 @@ func run() int {
 		fmt.Fprintf(os.Stderr, "fred: cannot determine working directory: %v\n", err)
 		return 1
 	}
-	res, err := config.Load(*configPath, cwd)
+	res, err := config.Load(ctx, *configPath, cwd)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fred: %v\n", err)
 		return 1
