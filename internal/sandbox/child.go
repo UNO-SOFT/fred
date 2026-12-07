@@ -63,7 +63,9 @@ func RunMaster(p Policy) error {
 		p.RWDirs = append(p.RWDirs, cwd)
 	}
 	rules = append(rules, landlock.RWDirs(p.RWDirs...).IgnoreIfMissing())
-	rules = append(rules, landlock.ConnectTCP(443))
+	rules = append(rules, landlock.ConnectTCP(443),
+		landlock.ConnectTCP(8090), // FIXME: after config, include the ports
+	)
 	if false {
 		rules = append(rules, landlock.ConnectSendUDP(443), landlock.ConnectSendUDP(53))
 	}
