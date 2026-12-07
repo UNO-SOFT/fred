@@ -42,6 +42,9 @@ type UI struct {
 	// shell runs a "!command" escape line. It defaults to the real shell
 	// wired to os.Stdin/Stdout/Stderr; tests may replace it.
 	shell func(cmd string) error
+	// setProvider applies a named provider to the running agent. It is
+	// injected by main; tests may replace it.
+	setProvider func(name string) error
 }
 
 // New returns a UI reading from stdin and writing to out. warnings (e.g. an
@@ -64,6 +67,10 @@ func New(store *session.Store, res *config.Resolved, out io.Writer, tty bool, wa
 // SetAgent injects the agent (after it has been built with the UI's
 // Approver).
 func (u *UI) SetAgent(a *agent.Agent) { u.agent = a }
+
+// SetProviderSwitch injects the callback used by /provider. It applies the
+// named provider to the config and to the running agent.
+func (u *UI) SetProviderSwitch(fn func(string) error) { u.setProvider = fn }
 
 // Run starts the interactive loop under ctx; it returns on /exit, /quit or
 // EOF (piped stdin).
@@ -203,6 +210,8 @@ func (u *UI) command(line string) bool {
 		u.tools()
 	case "/model":
 		u.model()
+	case "/provider":
+		u.provider(rest)
 	case "/sessions":
 		u.sessions()
 	case "/resume":
@@ -222,9 +231,10 @@ func (u *UI) banner() {
 	if res.ProviderLocal {
 		local = " (local)"
 	}
-	fmt.Fprintf(u.out, "  provider    : %s%s\n", prov.Kind, local)
+	fmt.Fprintf(u.out, "  provider    : %s / %s%s\n", res.ProviderName, prov.Kind, local)
 	if prov.BaseURL != "" {
-		fmt.Fprintf(u.out, "               %s [source: %s]\n", prov.BaseURL, res.ProviderSource)
+		fmt.Fprintf(u.out, "               %s[%s] [source: %s]\n",
+			prov.BaseURL, prov.APIKey, res.ProviderSource)
 	}
 	fmt.Fprintf(u.out, "  model       : %s\n", prov.Model)
 	fmt.Fprintf(u.out, "  session     : %s\n", u.agent.Session().ID)
@@ -232,7 +242,7 @@ func (u *UI) banner() {
 	for _, w := range u.warnings {
 		fmt.Fprintf(u.out, "  warning     : %s\n", w)
 	}
-	fmt.Fprintf(u.out, "  commands    : /help /tools /model /sessions /resume <id> /clear /exit\n")
+	fmt.Fprintf(u.out, "  commands    : /help /tools /model /provider <name> /sessions /resume <id> /clear /exit\n")
 }
 
 func (u *UI) help() {
@@ -243,6 +253,7 @@ terminal, your own responsibility).
   /help            this help
   /tools           list the available tools
   /model           show the active provider and model
+  /provider        list configured providers; /provider <name> switches
   /sessions        list recent sessions
   /resume <id>     switch to an existing session
   /clear           clear the conversation context (same session id)
@@ -279,6 +290,56 @@ func (u *UI) model() {
 	if res.APIKeyPresent {
 		fmt.Fprintln(u.out, "  api key: present")
 	}
+}
+
+// provider lists the configured providers, or switches to the named one.
+// Switching is process-local: it changes the agent and the resolved config,
+// but never rewrites the user's config file.
+func (u *UI) provider(arg string) {
+	names := u.res.ProviderNames()
+	if arg == "" {
+		fmt.Fprintln(u.out, "  providers (use /provider <name> to switch):")
+		for _, name := range names {
+			p, _ := u.res.NamedProvider(name)
+			mark := "  "
+			if name == u.res.ProviderName {
+				mark = "* "
+			}
+			def := ""
+			if u.res.IsDefaultProvider(name) {
+				def = " [default]"
+			}
+			loc := ""
+			if p.BaseURL != "" {
+				loc = " @ " + p.BaseURL
+			}
+			active := ""
+			if name == u.res.ProviderName {
+				active = " (active)"
+			}
+			fmt.Fprintf(u.out, "  %s%-20s%s  %s%s%s%s\n", mark, name, p.Kind, p.Model, def, loc, active)
+		}
+		return
+	}
+	if u.setProvider == nil {
+		fmt.Fprintln(u.out, "  error: provider switching is not available")
+		return
+	}
+	name := strings.Fields(arg)[0]
+	if _, ok := u.res.NamedProvider(name); !ok {
+		fmt.Fprintf(u.out, "  unknown provider %q (try /provider)\n", name)
+		return
+	}
+	if name == u.res.ProviderName {
+		fmt.Fprintf(u.out, "  already using %s\n", name)
+		return
+	}
+	if err := u.setProvider(name); err != nil {
+		fmt.Fprintf(u.out, "  error: %v\n", err)
+		return
+	}
+	p, _ := u.res.NamedProvider(name)
+	fmt.Fprintf(u.out, "  provider: %s (%s, %s)\n", name, p.Kind, p.Model)
 }
 
 func (u *UI) sessions() {

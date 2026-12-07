@@ -89,6 +89,7 @@ func run() int {
 	flags := flag.NewFlagSet("fred", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	configPath := flags.String("config", "", "explicit TOML config file (highest precedence)")
+	providerName := flags.String("provider", "", "name of the provider to use (see [providers.<name>] in the config)")
 	oneShot := flags.Bool("p", false, "one-shot: run the prompt (args or stdin) and exit")
 	oneShotAlias := flags.Bool("print", false, "same as -p")
 	resumeID := flags.String("resume", "", "resume the session with this id")
@@ -107,7 +108,7 @@ func run() int {
 		fmt.Fprintf(os.Stderr, "fred: cannot determine working directory: %v\n", err)
 		return 1
 	}
-	res, err := config.Load(ctx, *configPath, cwd)
+	res, err := config.LoadWithProvider(ctx, *configPath, cwd, *providerName)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fred: %v\n", err)
 		return 1
@@ -155,6 +156,18 @@ func run() int {
 		ui := tui.New(store, res, os.Stdout, true, warnings...)
 		a := agent.New(prov, reg, se, res)
 		ui.SetAgent(a)
+		ui.SetProviderSwitch(func(name string) error {
+			pc, err := res.SelectProvider(name)
+			if err != nil {
+				return err
+			}
+			pr, err := provider.New(pc)
+			if err != nil {
+				return err
+			}
+			a.SetProvider(pr)
+			return nil
+		})
 		ui.Run(ctx)
 		return 0
 	}
@@ -236,6 +249,7 @@ Usage:
 
 Flags:
 `+"  "+flagDefaultLine("config", "TOML config file (highest precedence)")+"\n"+
+		"  "+flagDefaultLine("provider", "name of the provider to use (default: [providers.X] with default=true)")+"\n"+
 		"  "+flagDefaultLine("p, -print", "one-shot: run the prompt (args or stdin) and exit")+"\n"+
 		"  "+flagDefaultLine("resume", "resume the session with this id")+"\n"+
 		"  "+flagDefaultLine("version", "print the version and exit")+"\n\n"+

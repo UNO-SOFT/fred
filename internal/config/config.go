@@ -15,6 +15,10 @@
 // .fred.toml in the repo that points provider.base_url at a local endpoint
 // and set provider.local_only = true. fred then refuses to run for that
 // directory against any non-local provider (fail-closed).
+//
+// Several named providers can be configured in [providers.<name>] tables;
+// one is marked default (or selected with --provider / /provider). The
+// interactive "/provider" command switches between them at runtime.
 package config
 
 import (
@@ -22,11 +26,13 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -40,6 +46,7 @@ type Config struct {
 	Skills     SkillsConfig              `json:"skills"`
 	MCPServers []MCPServerConfig         `json:"mcp_servers"`
 	Providers  map[string]ProviderConfig `json:"providers"`
+	Provider   ProviderConfig            `json:"provider"` // legacy single [provider] table
 	Web        WebConfig                 `json:"web"`
 }
 
@@ -48,15 +55,15 @@ type Config struct {
 // A project .fred.toml may set all of these to force one codebase onto a
 // specific (local) provider, overriding the user-level default.
 type ProviderConfig struct {
-	Kind          string `json:"kind"` // "openai" or "anthropic"
-	Model         string `json:"model"`
-	BaseURL       string `json:"base_url"`    // endpoint; set to a local address for local models
-	APIKey        string `json:"api_key"`     // inline key (optional; preferred over api_key_env when set)
-	APIKeyEnv     string `json:"api_key_env"` // env var holding the key (default per kind)
-	APIKeyCommand string `json:"api_key_command"`
-	LocalOnly     bool   `json:"local_only"` // fail-closed: base_url must resolve to a local address
-	MaxTokens     int    `json:"max_tokens"`
-	Default       bool   `json:"default"`
+	Kind          string   `json:"kind"` // "openai" or "anthropic"
+	Model         string   `json:"model"`
+	BaseURL       string   `json:"base_url"`    // endpoint; set to a local address for local models
+	APIKey        string   `json:"api_key"`     // inline key (optional; preferred over api_key_env when set)
+	APIKeyEnv     string   `json:"api_key_env"` // env var holding the key (default per kind)
+	APIKeyCommand []string `json:"api_key_command"`
+	LocalOnly     bool     `json:"local_only"` // fail-closed: base_url must resolve to a local address
+	MaxTokens     int      `json:"max_tokens"`
+	Default       bool     `json:"default"`
 }
 
 type SandboxConfig struct {
@@ -96,6 +103,7 @@ type MCPServerConfig struct {
 	ReadRoots  []string          `json:"read_roots"`
 	WriteRoots []string          `json:"write_roots"`
 	TCP        []int             `json:"tcp_ports"`
+	Gate       *bool             `json:"gate"` // nil = gated by default (fail-safe)
 }
 
 // Resolved is the validated, absolute-path form of Config used at runtime.
@@ -121,13 +129,24 @@ type Resolved struct {
 	APIKeyPresent bool
 
 	ProviderLocal bool
+	// ProviderName is the name of the selected provider in Cfg.Providers
+	// ("default" when no named table was used).
+	ProviderName string
 }
 
-// Load reads and merges configuration from the given sources.
+// Load reads and merges configuration from the given sources, then selects
+// providerName ("" or "default" selects the default provider).
 //
 // The order of sources is lowest to highest precedence:
 // user file, project file, explicit file.
 func Load(ctx context.Context, explicit string, cwd string) (*Resolved, error) {
+	return LoadWithProvider(ctx, explicit, cwd, "")
+}
+
+// LoadWithProvider is like Load but starts with a named provider selected.
+// An unknown name is an error rather than silently falling back, so a typo
+// in --provider cannot send a sensitive prompt to a different endpoint.
+func LoadWithProvider(ctx context.Context, explicit, cwd, providerName string) (*Resolved, error) {
 	userDir := userConfigDir()
 
 	userMap := map[string]any{}
@@ -166,11 +185,35 @@ func Load(ctx context.Context, explicit string, cwd string) (*Resolved, error) {
 		return nil, fmt.Errorf("config: %v", err)
 	}
 
+	// Support the legacy single [provider] table as an alias for
+	// [providers.default], so old configs keep working alongside named ones.
+	if legacy, ok := merged["provider"].(map[string]any); ok && len(legacy) > 0 {
+		if _, named := merged["providers"]; named {
+			return nil, fmt.Errorf("config: cannot use both [provider] and [providers.<name>] tables")
+		}
+		if cfg.Providers == nil {
+			cfg.Providers = map[string]ProviderConfig{}
+		}
+		cfg.Providers["default"] = cfg.Provider
+	}
+
+	// A config with no provider tables uses a single implicit default
+	// provider (the legacy [provider] table is mapped to the same name).
+	if len(cfg.Providers) == 0 {
+		cfg.Providers = map[string]ProviderConfig{"default": {}}
+	}
+
 	applyDefaults(&cfg)
 	if err := validate(&cfg); err != nil {
 		return nil, err
 	}
-	res, err := resolve(ctx, &cfg, cwd)
+	if providerName == "" {
+		providerName = defaultProviderName(&cfg)
+	}
+	if _, ok := cfg.Providers[providerName]; !ok {
+		return nil, fmt.Errorf("config: unknown provider %q (available: %s)", providerName, strings.Join(providerNames(&cfg), ", "))
+	}
+	res, err := resolve(ctx, &cfg, cwd, providerName)
 	if err != nil {
 		return nil, err
 	}
@@ -384,18 +427,25 @@ func (p *ProviderConfig) resolve(ctx context.Context) {
 	}
 	// API key: inline key wins, else the named environment variable.
 	if p.APIKey = os.Getenv(p.APIKeyEnv); p.APIKey != "" {
+		slog.Info("APIKey by", "env", p.APIKeyEnv)
 		return
 	}
-	if p.APIKeyCommand == "" {
+	if len(p.APIKeyCommand) == 0 {
+		slog.Warn("no APIKeyCommand")
 		return
 	}
-	b, _ := exec.CommandContext(ctx, p.APIKeyCommand).Output()
-	p.APIKey = string(bytes.TrimSpace(b))
+	if b, err := exec.CommandContext(ctx, p.APIKeyCommand[0], p.APIKeyCommand[1:]...).Output(); err != nil {
+		slog.Error("run", "cmd", p.APIKeyCommand, "error", err)
+	} else if b = bytes.TrimSpace(b); len(b) == 0 {
+		slog.Warn("empty")
+	} else {
+		p.APIKey = string(bytes.TrimSpace(b))
+	}
 }
 
 // resolve turns relative paths into absolute ones (relative to cwd) and
 // parses durations.
-func resolve(ctx context.Context, cfg *Config, cwd string) (*Resolved, error) {
+func resolve(ctx context.Context, cfg *Config, cwd, providerName string) (*Resolved, error) {
 	abs := func(p string) (string, error) {
 		if p == "" {
 			return "", fmt.Errorf("empty path")
@@ -516,14 +566,16 @@ func resolve(ctx context.Context, cfg *Config, cwd string) (*Resolved, error) {
 		return nil, fmt.Errorf("config: web.fetch_timeout: %v", err)
 	}
 
-	for _, p := range cfg.Providers {
+	for k, p := range cfg.Providers {
 		p.resolve(ctx)
+		cfg.Providers[k] = p
 	}
-	p := cfg.defaultProvider()
+	p := cfg.Providers[providerName]
 	res := &Resolved{
 		Cfg:           *cfg,
 		Cwd:           cwd,
 		Provider:      p,
+		ProviderName:  providerName,
 		ReadRoots:     readRoots,
 		WriteRoots:    writeRoots,
 		ExecRoots:     execRoots,
@@ -539,19 +591,67 @@ func resolve(ctx context.Context, cfg *Config, cwd string) (*Resolved, error) {
 	return res, nil
 }
 
-func (cfg *Config) defaultProvider() ProviderConfig {
-	for _, p := range cfg.Providers {
+// ProviderNames returns the configured provider names in display order:
+// the default provider first, then the rest sorted by name.
+func (r *Resolved) ProviderNames() []string { return providerNames(&r.Cfg) }
+
+// NamedProvider returns the named provider config, with the same API key
+// resolution applied at load time (inline/env/command).
+func (r *Resolved) NamedProvider(name string) (ProviderConfig, bool) {
+	p, ok := r.Cfg.Providers[name]
+	return p, ok
+}
+
+// SelectProvider makes name the active provider. Only the in-memory
+// configuration is changed: /provider does not rewrite the user's config file.
+func (r *Resolved) SelectProvider(name string) (ProviderConfig, error) {
+	p, ok := r.Cfg.Providers[name]
+	if !ok {
+		return ProviderConfig{}, fmt.Errorf("config: unknown provider %q", name)
+	}
+	// API keys were already resolved for every provider at load time.
+	r.ProviderName = name
+	r.Provider = p
+	r.APIKey = p.APIKey
+	r.APIKeyPresent = p.APIKey != ""
+	r.ProviderURL = p.BaseURL
+	r.ProviderLocal = p.BaseURL != "" && isLocalURL(p.BaseURL)
+	return p, nil
+}
+
+// IsDefaultProvider reports whether name is the configured default provider.
+func (r *Resolved) IsDefaultProvider(name string) bool {
+	return name == defaultProviderName(&r.Cfg)
+}
+
+func providerNames(cfg *Config) []string {
+	def := defaultProviderName(cfg)
+	names := make([]string, 0, len(cfg.Providers))
+	for k := range cfg.Providers {
+		if k != def {
+			names = append(names, k)
+		}
+	}
+	sort.Strings(names)
+	if def != "" {
+		names = append([]string{def}, names...)
+	}
+	return names
+}
+
+func defaultProviderName(cfg *Config) string {
+	for k, p := range cfg.Providers {
 		if p.Default {
-			return p
+			return k
 		}
 	}
-	for _, p := range cfg.Providers {
+	for k, p := range cfg.Providers {
 		if p.BaseURL != "" && isLocalURL(p.BaseURL) {
-			return p
+			return k
 		}
 	}
-	for _, p := range cfg.Providers {
-		return p
+	for k := range cfg.Providers {
+		return k
 	}
-	return ProviderConfig{}
+	return ""
 }

@@ -80,7 +80,7 @@ type Response struct {
 // Provider is a normalized LLM endpoint.
 type Provider interface {
 	// Complete performs one (possibly retried) non-streaming completion.
-	Complete(ctx context.Context, req Request) (Response, error)
+	Complete(ctx context.Context, sessionID string, req Request) (Response, error)
 	// Name reports the provider kind ("openai" or "anthropic").
 	Name() string
 }

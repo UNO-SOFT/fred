@@ -68,7 +68,7 @@ type oaResponse struct {
 // Complete performs an OpenAI /chat/completions call.
 func (p *openaiProvider) Name() string { return "openai" }
 
-func (p *openaiProvider) Complete(ctx context.Context, req Request) (Response, error) {
+func (p *openaiProvider) Complete(ctx context.Context, sessionID string, req Request) (Response, error) {
 	messages := make([]oaMessage, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		switch m.Role {
@@ -107,7 +107,7 @@ func (p *openaiProvider) Complete(ctx context.Context, req Request) (Response, e
 	if err != nil {
 		return Response{}, fmt.Errorf("provider: encode request: %v", err)
 	}
-	data, err := p.ep.postJSON(ctx, "/chat/completions", body)
+	data, err := p.ep.postJSON(ctx, sessionID, "/chat/completions", body)
 	if err != nil {
 		return Response{}, err
 	}

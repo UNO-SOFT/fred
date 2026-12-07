@@ -61,7 +61,7 @@ type anResponse struct {
 // Name reports the provider kind.
 func (p *anthropicProvider) Name() string { return "anthropic" }
 
-func (p *anthropicProvider) Complete(ctx context.Context, req Request) (Response, error) {
+func (p *anthropicProvider) Complete(ctx context.Context, sessionID string, req Request) (Response, error) {
 	var system strings.Builder
 	var messages []anMessage
 	var pendingTool []anBlock // consecutive RoleTool messages merge into one user turn
@@ -137,7 +137,7 @@ func (p *anthropicProvider) Complete(ctx context.Context, req Request) (Response
 
 	// Anthropic authenticates via the x-api-key header (configured on the
 	// endpoint in New), not the Authorization Bearer header.
-	data, err := p.ep.postJSON(ctx, "/v1/messages", body)
+	data, err := p.ep.postJSON(ctx, sessionID, "/v1/messages", body)
 	if err != nil {
 		return Response{}, err
 	}

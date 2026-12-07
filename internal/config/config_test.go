@@ -5,8 +5,10 @@
 package config
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -44,7 +46,7 @@ base_url = "https://api.openai.com/v1"
 [provider]
 model = "local-model"
 `)
-	res, err := Load("", cwd)
+	res, err := Load(context.Background(), "", cwd)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -70,7 +72,7 @@ func TestLoad_YAMLIgnored(t *testing.T) {
 		[]byte("provider:\n  model: should-not-load\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Load("", cwd)
+	res, err := Load(context.Background(), "", cwd)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -89,7 +91,7 @@ model = "gpt-4o-mini"
 base_url = "https://api.openai.com/v1"
 local_only = true
 `)
-	if _, err := Load("", cwd); err == nil {
+	if _, err := Load(context.Background(), "", cwd); err == nil {
 		t.Fatal("expected fail-closed error for local_only + cloud base_url, got nil")
 	}
 }
@@ -104,7 +106,7 @@ model = "llama3"
 base_url = "http://127.0.0.1:11434/v1"
 local_only = true
 `)
-	res, err := Load("", cwd)
+	res, err := Load(context.Background(), "", cwd)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -120,7 +122,7 @@ func TestLocalOnly_RequiresBaseURL(t *testing.T) {
 [provider]
 local_only = true
 `)
-	if _, err := Load("", cwd); err == nil {
+	if _, err := Load(context.Background(), "", cwd); err == nil {
 		t.Fatal("expected error: local_only without base_url must fail closed")
 	}
 }
@@ -136,7 +138,7 @@ model = "llama3"
 base_url = "http://localhost:8080/v1"
 api_key = "inline-key"
 `)
-	res, err := Load("", cwd)
+	res, err := Load(context.Background(), "", cwd)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -155,7 +157,7 @@ func TestRootValidation_FailClosed(t *testing.T) {
 [sandbox]
 read_roots = ["/"]
 `)
-	if _, err := Load("", cwd); err == nil {
+	if _, err := Load(context.Background(), "", cwd); err == nil {
 		t.Fatal("expected error: root \"/\" must be rejected")
 	}
 }
@@ -168,7 +170,7 @@ func TestMCPValidation(t *testing.T) {
 name = "Bad Name"
 command = "x"
 `)
-	if _, err := Load("", cwd); err == nil {
+	if _, err := Load(context.Background(), "", cwd); err == nil {
 		t.Fatal("expected error: invalid mcp server name")
 	}
 
@@ -179,7 +181,7 @@ name = "good"
 command = "x"
 tcp_ports = [99999]
 `)
-	if _, err := Load("", cwd2); err == nil {
+	if _, err := Load(context.Background(), "", cwd2); err == nil {
 		t.Fatal("expected error: invalid mcp tcp port")
 	}
 }
@@ -194,11 +196,11 @@ func TestMCPGateDefault(t *testing.T) {
 name = "a"
 command = "x"
 `)
-	res, err := Load("", cwd)
+	res, err := Load(context.Background(), "", cwd)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if !res.Cfg.MCPServers[0].GateEnabled() {
+	if !gateEnabled(&res.Cfg.MCPServers[0]) {
 		t.Error("unset gate should be gated by default")
 	}
 
@@ -210,11 +212,11 @@ name = "b"
 command = "x"
 gate = false
 `)
-	res2, err := Load("", cwd2)
+	res2, err := Load(context.Background(), "", cwd2)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if res2.Cfg.MCPServers[0].GateEnabled() {
+	if gateEnabled(&res2.Cfg.MCPServers[0]) {
 		t.Error("gate = false should disable the gate")
 	}
 
@@ -226,12 +228,78 @@ name = "c"
 command = "x"
 gate = true
 `)
-	res3, err := Load("", cwd3)
+	res3, err := Load(context.Background(), "", cwd3)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if !res3.Cfg.MCPServers[0].GateEnabled() {
+	if !gateEnabled(&res3.Cfg.MCPServers[0]) {
 		t.Error("gate = true should be gated")
+	}
+}
+
+// TestNamedProviders covers selection of configured [providers.<name>] tables.
+// gateEnabled mirrors the MCP tool gating rule: gate defaults to true.
+func gateEnabled(s *MCPServerConfig) bool { return s.Gate == nil || *s.Gate }
+
+func TestNamedProviders(t *testing.T) {
+	writeUserCfg(t, "")
+	cwd := t.TempDir()
+	writeProjectCfg(t, cwd, `
+[providers.local]
+kind = "openai"
+model = "llama3"
+base_url = "http://localhost:11434/v1"
+api_key = "local-key"
+[providers.cloud]
+kind = "openai"
+model = "gpt-4o-mini"
+base_url = "https://api.openai.com/v1"
+api_key = "cloud-key"
+default = true
+`)
+
+	res, err := Load(context.Background(), "", cwd)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if res.ProviderName != "cloud" || res.Provider.Model != "gpt-4o-mini" {
+		t.Fatalf("default provider = %s/%s, want cloud/gpt-4o-mini", res.ProviderName, res.Provider.Model)
+	}
+	if got := strings.Join(res.ProviderNames(), ","); got != "cloud,local" {
+		t.Errorf("ProviderNames = %q, want cloud,local", got)
+	}
+
+	res, err = LoadWithProvider(context.Background(), "", cwd, "local")
+	if err != nil {
+		t.Fatalf("LoadWithProvider: %v", err)
+	}
+	if res.ProviderName != "local" || res.Provider.Model != "llama3" || !res.ProviderLocal {
+		t.Fatalf("selected provider = %s/%s, local=%v", res.ProviderName, res.Provider.Model, res.ProviderLocal)
+	}
+	if res.APIKey != "local-key" {
+		t.Errorf("APIKey = %q, want local-key", res.APIKey)
+	}
+	_, err = res.SelectProvider("cloud")
+	if err != nil {
+		t.Fatalf("SelectProvider: %v", err)
+	}
+	if res.ProviderName != "cloud" || res.Provider.Model != "gpt-4o-mini" || res.APIKey != "cloud-key" {
+		t.Fatalf("after switch = %s/%s, key=%s", res.ProviderName, res.Provider.Model, res.APIKey)
+	}
+	// Switching must not modify Cfg.Providers: a later switch back works.
+	_, err = res.SelectProvider("local")
+	if err != nil || res.APIKey != "local-key" {
+		t.Fatalf("switch back: %v, key=%s", err, res.APIKey)
+	}
+}
+
+func TestLoadWithProvider_Unknown(t *testing.T) {
+	writeUserCfg(t, "")
+	cwd := t.TempDir()
+	writeProjectCfg(t, cwd, "[providers.a]\nmodel = \"m\"\n")
+	if _, err := LoadWithProvider(context.Background(), "", cwd, "bogus"); err == nil ||
+		!strings.Contains(err.Error(), "unknown provider") {
+		t.Fatalf("LoadWithProvider(bogus) error = %v, want unknown provider", err)
 	}
 }
 
@@ -242,7 +310,7 @@ func TestExplicitConfig(t *testing.T) {
 	if err := os.WriteFile(exp, []byte("[provider]\nmodel = \"explicit-model\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Load(exp, cwd)
+	res, err := Load(context.Background(), exp, cwd)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}

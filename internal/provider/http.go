@@ -12,12 +12,9 @@ import (
 	"net/http"
 	"strings"
 	"time"
-)
 
-// retryBackoff is the delay between retry attempts. Kept short so tests that
-// exercise the retry path stay fast; production latency is dominated by the
-// model, not this backoff.
-var retryBackoff = 50 * time.Millisecond
+	"github.com/rogpeppe/retry"
+)
 
 // endpoint is a preconfigured LLM HTTP target with an optional API key.
 type endpoint struct {
@@ -31,25 +28,21 @@ type endpoint struct {
 	authPrefix string
 }
 
+var strategy = retry.Strategy{Delay: time.Second, MaxDelay: 10 * time.Second, Factor: 2, MaxCount: 3}
+
 // postJSON POSTs body to baseURL+path, retrying on 429 and 5xx, and returns
 // the raw response body for a 2xx status. A 4xx (other than 429) is returned
 // immediately without retry.
-func (e *endpoint) postJSON(ctx context.Context, path string, body []byte) ([]byte, error) {
+func (e *endpoint) postJSON(ctx context.Context, sessionID, path string, body []byte) ([]byte, error) {
 	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		if attempt > 0 {
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(retryBackoff):
-			}
-		}
+	for iter := strategy.Start(); ; {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.baseURL+path, bytes.NewReader(body))
 		if err != nil {
 			return nil, fmt.Errorf("provider: %v", err)
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json")
+		req.Header.Set("x-opencode-session", sessionID)
 		if e.apiKey != "" {
 			h := e.authHeader
 			if h == "" {
@@ -60,6 +53,9 @@ func (e *endpoint) postJSON(ctx context.Context, path string, body []byte) ([]by
 		resp, err := e.hc.Do(req)
 		if err != nil {
 			lastErr = err
+			if !iter.Next(ctx.Done()) {
+				break
+			}
 			continue
 		}
 		data, rerr := io.ReadAll(resp.Body)

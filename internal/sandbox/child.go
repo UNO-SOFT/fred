@@ -21,6 +21,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -41,7 +42,7 @@ import (
 // access + classic TCP networking. The current kernel (ABI 7) honors it;
 // UDP networking (V10+) and thread-sync (V8+) are deliberately not
 // required, so the policy works on older kernels too.
-var landlockABI = landlock.V4
+var landlockABI = landlock.V7
 
 // RunMaster runs the sandboxed master constrained to $HOME.
 func RunMaster(p Policy) error {
@@ -51,12 +52,22 @@ func RunMaster(p Policy) error {
 		return err
 	}
 	p.RODirs = append(p.RODirs, u.HomeDir,
+		"/dev", "/proc",
+		"/etc/profiles",
 		"/bin", "/usr/bin", "/usr/sbin", "/sbin", "/usr/local/bin",
 		"/nix/store", "/nix/var",
 	)
 	rules = append(rules, landlock.RODirs(p.RODirs...).IgnoreIfMissing())
 	p.RWDirs = append(p.RWDirs, os.TempDir())
+	if cwd, _ := os.Getwd(); cwd != "" {
+		p.RWDirs = append(p.RWDirs, cwd)
+	}
 	rules = append(rules, landlock.RWDirs(p.RWDirs...).IgnoreIfMissing())
+	rules = append(rules, landlock.ConnectTCP(443))
+	if false {
+		rules = append(rules, landlock.ConnectSendUDP(443), landlock.ConnectSendUDP(53))
+	}
+	slog.Debug("RunMaster", "rules", rules)
 	return landlockABI.Restrict(rules...)
 }
 

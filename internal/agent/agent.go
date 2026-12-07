@@ -60,6 +60,11 @@ func (a *Agent) Session() *session.Session { return a.se }
 // SetSession switches the backing session (resume).
 func (a *Agent) SetSession(se *session.Session) { a.se = se }
 
+// SetProvider switches the endpoint used for subsequent completion calls.
+// The same session and tools are kept: the conversation continues against
+// the newly selected model.
+func (a *Agent) SetProvider(prov provider.Provider) { a.prov = prov }
+
 // Model reports the active model name.
 func (a *Agent) Model() string { return a.res.Provider.Model }
 
@@ -79,7 +84,7 @@ func (a *Agent) Run(ctx context.Context, input string) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		resp, err := a.prov.Complete(ctx, provider.Request{
+		resp, err := a.prov.Complete(ctx, a.se.ID, provider.Request{
 			Model:     a.res.Provider.Model,
 			Messages:  a.messages(),
 			Tools:     a.reg.Specs(),

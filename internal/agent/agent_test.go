@@ -24,7 +24,7 @@ type fakeProv struct {
 	last  provider.Request
 }
 
-func (f *fakeProv) Complete(ctx context.Context, req provider.Request) (provider.Response, error) {
+func (f *fakeProv) Complete(ctx context.Context, sessionID string, req provider.Request) (provider.Response, error) {
 	f.calls++
 	f.last = req
 	if f.err != nil {
@@ -63,7 +63,7 @@ func (f *fakeTool) Run(ctx context.Context, args string) (string, error) {
 func testRes(t *testing.T) *config.Resolved {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	res, err := config.Load("", t.TempDir())
+	res, err := config.Load(context.Background(), "", t.TempDir())
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
@@ -86,7 +86,7 @@ func newSession(t *testing.T) *session.Session {
 func TestRun_FinalAnswerOnly(t *testing.T) {
 	prov := &fakeProv{resps: []provider.Response{{Content: "hello"}}}
 	se := newSession(t)
-	a := New(prov, tools.NewRegistry(), se, testRes(t), nil)
+	a := New(prov, tools.NewRegistry(), se, testRes(t))
 
 	out, err := a.Run(context.Background(), "hi")
 	if err != nil {
@@ -118,7 +118,7 @@ func TestRun_ToolLoop(t *testing.T) {
 		{Content: "done"},
 	}}
 	se := newSession(t)
-	a := New(prov, reg, se, testRes(t), nil)
+	a := New(prov, reg, se, testRes(t))
 
 	out, err := a.Run(context.Background(), "2+2")
 	if err != nil {
@@ -162,7 +162,7 @@ func TestRun_UnknownTool(t *testing.T) {
 		{Content: "ok"},
 	}}
 	se := newSession(t)
-	a := New(prov, tools.NewRegistry(), se, testRes(t), nil)
+	a := New(prov, tools.NewRegistry(), se, testRes(t))
 
 	if _, err := a.Run(context.Background(), "try nope"); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -288,9 +288,7 @@ func TestRun_RoundLimit(t *testing.T) {
 		})
 	}
 	se := newSession(t)
-	a := New(prov, reg, se, testRes(t), func(ctx context.Context, tc provider.ToolCall) (bool, string) {
-		return true, ""
-	})
+	a := New(prov, reg, se, testRes(t))
 
 	_, err := a.Run(context.Background(), "loop forever")
 	if err == nil {
@@ -307,7 +305,7 @@ func TestRun_RoundLimit(t *testing.T) {
 func TestRun_ProviderErrorPropagates(t *testing.T) {
 	prov := &fakeProv{err: errors.New("connection refused")}
 	se := newSession(t)
-	a := New(prov, tools.NewRegistry(), se, testRes(t), nil)
+	a := New(prov, tools.NewRegistry(), se, testRes(t))
 
 	_, err := a.Run(context.Background(), "hi")
 	if err == nil || !strings.Contains(err.Error(), "provider") {
@@ -320,7 +318,7 @@ func TestRun_CanceledContext(t *testing.T) {
 	cancel()
 	prov := &fakeProv{}
 	se := newSession(t)
-	a := New(prov, tools.NewRegistry(), se, testRes(t), nil)
+	a := New(prov, tools.NewRegistry(), se, testRes(t))
 
 	_, err := a.Run(ctx, "hi")
 	if err == nil {

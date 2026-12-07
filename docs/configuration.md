@@ -40,6 +40,34 @@ The startup banner shows the provider source (`explicit --config`,
 `project .fred.toml`, `user config`, or `default`) so you always know which
 endpoint a given codebase talks to.
 
+## `[providers.<name>]`
+
+Several endpoints can be configured under named tables; one is marked
+`default = true` (otherwise the first local or first configured table wins).
+The `/provider` command in interactive mode lists them and switches between
+them at runtime; `--provider <name>` selects the starting one:
+
+```toml
+[providers.local]
+kind      = "openai"
+model     = "llama3"
+base_url  = "http://localhost:11434/v1"
+
+[providers.cloud]
+kind      = "openai"
+model     = "gpt-4o-mini"
+base_url  = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+default   = true
+```
+
+`/provider <name>` only changes the running process: it never rewrites the
+config file. Each provider resolves its own API key (inline, `api_key_env`,
+or `api_key_command`), and `local_only` is checked per provider at load time.
+
+The legacy single `[provider]` table is still accepted as an alias for
+`[providers.default]`; the two forms must not be mixed in one config.
+
 ## `[sandbox]`
 
 | Key | Default | Meaning |
