@@ -143,6 +143,7 @@ func Main() error {
 			return nil
 		})
 		ui.SetModelLister(a.Models)
+		ui.SetCompactor(a.Compact)
 		ui.Run(ctx)
 		return nil
 	}

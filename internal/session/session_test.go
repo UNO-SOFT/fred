@@ -113,6 +113,46 @@ func TestClear(t *testing.T) {
 	}
 }
 
+// Replace rewrites the conversation atomically, preserving the session id,
+// creation time and model, and the new content survives a reload.
+func TestReplace(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := NewStore(dir)
+	se, _ := st.Create("m")
+	_ = se.Append(provider.Message{Role: provider.RoleUser, Content: "old one"})
+	_ = se.Append(provider.Message{Role: provider.RoleAssistant, Content: "old two"})
+	created := se.Created
+
+	next := []provider.Message{
+		{Role: provider.RoleUser, Content: "summary"},
+		{Role: provider.RoleTool, ToolCallID: "c9", Content: "kept"},
+	}
+	if err := se.Replace(next); err != nil {
+		t.Fatalf("Replace: %v", err)
+	}
+	if len(se.Messages()) != 2 || se.Messages()[0].Content != "summary" {
+		t.Errorf("in-memory messages = %+v", se.Messages())
+	}
+
+	se2, err := st.Open(se.ID)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	msgs := se2.Messages()
+	if len(msgs) != 2 {
+		t.Fatalf("reloaded messages = %d, want 2", len(msgs))
+	}
+	if msgs[0].Role != provider.RoleUser || msgs[0].Content != "summary" {
+		t.Errorf("msgs[0] = %+v", msgs[0])
+	}
+	if msgs[1].ToolCallID != "c9" {
+		t.Errorf("msgs[1] = %+v", msgs[1])
+	}
+	if se2.ID != se.ID || se2.Model() != "m" || !se2.Created.Equal(created) {
+		t.Errorf("identity changed: id=%q model=%q created=%v", se2.ID, se2.Model(), se2.Created)
+	}
+}
+
 func TestListOrdering(t *testing.T) {
 	dir := t.TempDir()
 	st, _ := NewStore(dir)

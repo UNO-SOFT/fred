@@ -410,6 +410,53 @@ func TestModel_ListUsesCommandContext(t *testing.T) {
 	cancel()
 }
 
+// /compact passes the optional note to the injected compactor and reports
+// the result; the loop keeps running.
+func TestCompact_Command(t *testing.T) {
+	u, _ := newTestUI(t)
+	var out strings.Builder
+	u.out = &out
+	var gotNote string
+	u.SetCompactor(func(_ context.Context, note string) (string, error) {
+		gotNote = note
+		_ = u.agent.Session().Replace(nil)
+		return "the summary", nil
+	})
+	if u.runLine(context.Background(), "/compact focus on the failing test") {
+		t.Error("/compact should not end the loop")
+	}
+	if gotNote != "focus on the failing test" {
+		t.Errorf("note = %q", gotNote)
+	}
+	if !strings.Contains(out.String(), "context compacted") {
+		t.Errorf("output = %q, want confirmation", out.String())
+	}
+}
+
+// An empty context is reported, not an error.
+func TestCompact_EmptyContext(t *testing.T) {
+	u, _ := newTestUI(t)
+	var out strings.Builder
+	u.out = &out
+	u.SetCompactor(func(context.Context, string) (string, error) { return "", nil })
+	u.runLine(context.Background(), "/compact")
+	if !strings.Contains(out.String(), "nothing to compact") {
+		t.Errorf("output = %q, want nothing-to-compact notice", out.String())
+	}
+}
+
+// A compactor error is surfaced and the loop continues.
+func TestCompact_ErrorSurfaced(t *testing.T) {
+	u, _ := newTestUI(t)
+	var out strings.Builder
+	u.out = &out
+	u.SetCompactor(func(context.Context, string) (string, error) { return "", errors.New("boom") })
+	u.runLine(context.Background(), "/compact")
+	if !strings.Contains(out.String(), "boom") {
+		t.Errorf("output = %q, want the error", out.String())
+	}
+}
+
 // SetAgent wires the agent into the UI.
 func TestSetAgent_WiresAgent(t *testing.T) {
 	u, _ := newTestUI(t)

@@ -6,7 +6,7 @@ If possible, note down the price (cost) of the implementation.
 - [x] if a user-sent prompt starts with ! (exclamation mark), then execute the rest of that prompt in the current shell (with the os.Stdin, os.Stdout and os.Stderr).
 - [x] remove gate and approval - both from code, tests and documentation!
 - [x] history-recall readline-like edit - use https://github.com/chzyer/readline
-- [ ] add a /compact command for compaction of the current context
+- [x] add a /compact command for compaction of the current context
 - [ ] count context length, compact when needed automatically
 - [ ] implement a lemma-like memory functionality (github.com/xenitV1/lemma)
 - [ ] copy the core functionality of https://github.com/agnusdei1207/opencode-orchestrator : a commander that owns the task, writes and manages the todo; a planner that creates a detailed plan; and subagents that execute a small part of that plan.

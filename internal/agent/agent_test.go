@@ -280,6 +280,93 @@ func TestRun_CanceledContext(t *testing.T) {
 	}
 }
 
+// Compact sends the transcript for summarization and replaces the session
+// context with the summary.
+func TestCompact_ReplacesContext(t *testing.T) {
+	prov := &fakeProv{resps: []provider.Response{{Content: "  the summary  "}}}
+	se := newSession(t)
+	_ = se.Append(provider.Message{Role: provider.RoleUser, Content: "first request"})
+	_ = se.Append(provider.Message{Role: provider.RoleAssistant, Content: "first answer"})
+	a := New(prov, tools.NewRegistry(), se, testRes(t))
+
+	summary, err := a.Compact(context.Background(), "focus on tests")
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if summary != "the summary" {
+		t.Errorf("summary = %q, want trimmed", summary)
+	}
+	msgs := se.Messages()
+	if len(msgs) != 1 {
+		t.Fatalf("messages = %d, want 1 summary", len(msgs))
+	}
+	if msgs[0].Role != provider.RoleUser || !strings.Contains(msgs[0].Content, "the summary") {
+		t.Errorf("summary message = %+v", msgs[0])
+	}
+	req := prov.last
+	if len(req.Tools) != 0 {
+		t.Errorf("compaction request carried tools: %d", len(req.Tools))
+	}
+	if len(req.Messages) != 1 || !strings.Contains(req.Messages[0].Content, "first request") {
+		t.Errorf("transcript not sent for summarization: %+v", req.Messages)
+	}
+	if !strings.Contains(req.Messages[0].Content, "focus on tests") {
+		t.Errorf("extra instructions not sent: %q", req.Messages[0].Content)
+	}
+}
+
+// A failed summarization call must leave the context untouched.
+func TestCompact_ProviderErrorLeavesContext(t *testing.T) {
+	prov := &fakeProv{err: errors.New("boom")}
+	se := newSession(t)
+	_ = se.Append(provider.Message{Role: provider.RoleUser, Content: "keep me"})
+	a := New(prov, tools.NewRegistry(), se, testRes(t))
+
+	if _, err := a.Compact(context.Background(), ""); err == nil {
+		t.Fatal("Compact should fail when the provider fails")
+	}
+	if ms := se.Messages(); len(ms) != 1 || ms[0].Content != "keep me" {
+		t.Errorf("context changed on failure: %+v", ms)
+	}
+}
+
+// An empty context needs no summarization call.
+func TestCompact_EmptyContext(t *testing.T) {
+	prov := &fakeProv{}
+	se := newSession(t)
+	a := New(prov, tools.NewRegistry(), se, testRes(t))
+
+	summary, err := a.Compact(context.Background(), "")
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if summary != "" {
+		t.Errorf("summary = %q, want empty", summary)
+	}
+	if prov.calls != 0 {
+		t.Errorf("provider called %d times, want 0", prov.calls)
+	}
+}
+
+// A huge transcript is elided in the middle, keeping head and tail.
+func TestTranscript_ElidesMiddle(t *testing.T) {
+	big := strings.Repeat("a", compactTranscriptCap)
+	tail := strings.Repeat("z", 100)
+	s := transcript([]provider.Message{
+		{Role: provider.RoleUser, Content: big},
+		{Role: provider.RoleAssistant, Content: tail},
+	})
+	if !strings.Contains(s, "middle of the conversation omitted") {
+		t.Error("large transcript was not elided")
+	}
+	if !strings.Contains(s, tail) {
+		t.Error("tail of the transcript was lost")
+	}
+	if len([]rune(s)) > compactTranscriptCap+len([]rune("middle of the conversation omitted"))+16 {
+		t.Errorf("elided transcript is still %d runes", len([]rune(s)))
+	}
+}
+
 func TestSystemPrompt(t *testing.T) {
 	res := testRes(t)
 	p := SystemPrompt(res)

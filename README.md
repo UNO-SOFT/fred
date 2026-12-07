@@ -116,7 +116,13 @@ discover and load them with `list_skills` / `load_skill`.
 
 ## Commands (interactive mode)
 
-`/help` `/tools` `/model [name]` `/provider [name]` `/sessions` `/resume <id>` `/clear` `/exit`
+`/help` `/tools` `/model [name]` `/provider [name]` `/sessions` `/resume <id>` `/clear` `/compact [note]` `/exit`
+
+`/compact` asks the model to summarize the conversation and replaces the
+context with that summary, so a long session can continue without carrying
+the whole transcript. Optional words after the command guide the summary
+(e.g. `/compact focus on the failing test`). The session id and its files are
+kept; `/clear` removes the context without summarizing it.
 
 On a terminal the input line has readline-style editing: arrow keys move the
 cursor / recall earlier lines, Ctrl-A/E jump to line start/end, Ctrl-K/U/W

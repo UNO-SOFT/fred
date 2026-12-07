@@ -58,6 +58,9 @@ type UI struct {
 	// listModels asks the active provider for the available models. Like
 	// setProvider it is injected from main and replaceable in tests.
 	listModels func(context.Context) ([]provider.ModelInfo, error)
+	// compact summarizes and replaces the current conversation context.
+	// It is injected from main and replaceable in tests.
+	compact func(context.Context, string) (string, error)
 }
 
 // New returns a UI reading from stdin and writing to out. warnings (e.g. an
@@ -133,6 +136,12 @@ func (u *UI) SetProviderSwitch(fn func(string) error) { u.setProvider = fn }
 // offered by the active provider.
 func (u *UI) SetModelLister(fn func(context.Context) ([]provider.ModelInfo, error)) {
 	u.listModels = fn
+}
+
+// SetCompactor injects the callback used by /compact to summarize and
+// replace the current context.
+func (u *UI) SetCompactor(fn func(context.Context, string) (string, error)) {
+	u.compact = fn
 }
 
 // Run starts the interactive loop under ctx; it returns on /exit, /quit or
@@ -291,6 +300,8 @@ func (u *UI) command(ctx context.Context, line string) bool {
 		} else {
 			fmt.Fprintln(u.out, "  context cleared (session id kept)")
 		}
+	case "/compact":
+		u.compactContext(ctx, rest)
 	case "/tools":
 		u.tools()
 	case "/model":
@@ -327,7 +338,7 @@ func (u *UI) banner() {
 	for _, w := range u.warnings {
 		fmt.Fprintf(u.out, "  warning     : %s\n", w)
 	}
-	fmt.Fprintf(u.out, "  commands    : /help /tools /model [name] /provider [name] /sessions /resume <id> /clear /exit\n")
+	fmt.Fprintf(u.out, "  commands    : /help /tools /model [name] /provider [name] /sessions /resume <id> /clear /compact /exit\n")
 }
 
 func (u *UI) help() {
@@ -342,6 +353,7 @@ terminal, your own responsibility).
   /sessions        list recent sessions
   /resume <id>     switch to an existing session
   /clear           clear the conversation context (same session id)
+  /compact [note]  summarize the conversation to shrink the context
   /exit            leave (alias: /quit)
 !command           run command in the shell (bypasses the agent and sandbox)
 `)
@@ -523,6 +535,27 @@ func (u *UI) resume(id string) {
 	}
 	u.agent.SetSession(se)
 	fmt.Fprintf(u.out, "  resumed %s (%d messages, model %s)\n", se.ID, len(se.Messages()), se.Model())
+}
+
+// compactContext summarizes the conversation and replaces the context with
+// the summary, shrinking it. Optional words after /compact guide the summary.
+func (u *UI) compactContext(ctx context.Context, note string) {
+	if u.compact == nil {
+		fmt.Fprintln(u.out, "  error: compaction is not available")
+		return
+	}
+	before := len(u.agent.Session().Messages())
+	summary, err := u.compact(ctx, note)
+	if err != nil {
+		fmt.Fprintf(u.out, "  error: %v\n", err)
+		return
+	}
+	if summary == "" {
+		fmt.Fprintln(u.out, "  nothing to compact (context is empty)")
+		return
+	}
+	fmt.Fprintf(u.out, "  context compacted: %d messages → summary (%d chars, %d messages now)\n",
+		before, len(summary), len(u.agent.Session().Messages()))
 }
 
 // oneLine renders a possibly multiline value as a short single line.

@@ -15,6 +15,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/UNO-SOFT/fred/internal/config"
 	"github.com/UNO-SOFT/fred/internal/provider"
@@ -119,6 +120,81 @@ func (a *Agent) Run(ctx context.Context, input string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("fred stopped: reached %d tool-calling rounds without a final answer", maxRounds)
+}
+
+// compactPrompt instructs the model how to summarize a conversation that
+// is about to replace its own context.
+const compactPrompt = `Summarize the conversation below so it can replace the original context.
+Keep, in compact form:
+- the user's goals, requirements and decisions;
+- facts established about the codebase, files and commands;
+- the current state of the work: what is done, what failed and why;
+- concrete identifiers (file paths, functions, commands, error texts).
+Do not invent anything. Reply with the summary only.
+
+Conversation:
+`
+
+// compactTranscriptCap bounds the transcript sent for summarization (in
+// runes), so a huge conversation cannot exceed the endpoint's context by
+// itself. The beginning and the end are kept; the middle is elided.
+const compactTranscriptCap = 200_000
+
+// Compact asks the model to summarize the current conversation, then
+// replaces the session context with that summary. instructions (optional)
+// are appended to the summarization request, e.g. "focus on the failing
+// tests". It returns the summary; a nil summary with a nil error means the
+// context was already empty. The session is left untouched if the provider
+// fails or returns an empty summary.
+func (a *Agent) Compact(ctx context.Context, instructions string) (string, error) {
+	msgs := a.se.Messages()
+	if len(msgs) == 0 {
+		return "", nil
+	}
+	prompt := compactPrompt + transcript(msgs)
+	if s := strings.TrimSpace(instructions); s != "" {
+		prompt += "\n\nAdditional instructions: " + s
+	}
+	resp, err := a.prov.Complete(ctx, a.se.ID, provider.Request{
+		Model:     a.res.Provider.Model,
+		Messages:  []provider.Message{{Role: provider.RoleUser, Content: prompt}},
+		MaxTokens: a.res.Provider.MaxTokens,
+	})
+	if err != nil {
+		return "", fmt.Errorf("compact: %v", err)
+	}
+	summary := strings.TrimSpace(resp.Content)
+	if summary == "" {
+		return "", fmt.Errorf("compact: provider returned an empty summary")
+	}
+	if err := a.se.Replace([]provider.Message{{
+		Role:    provider.RoleUser,
+		Content: "[conversation summary from compaction]\n" + summary,
+	}}); err != nil {
+		return "", err
+	}
+	return summary, nil
+}
+
+// transcript renders messages for a summarization prompt, eliding the
+// middle when the result is too large.
+func transcript(msgs []provider.Message) string {
+	var b strings.Builder
+	for _, m := range msgs {
+		fmt.Fprintf(&b, "\n[%s]\n%s\n", m.Role, m.Content)
+		for _, tc := range m.ToolCalls {
+			fmt.Fprintf(&b, "[tool call %s] %s\n", tc.Name, tc.Arguments)
+		}
+	}
+	s := b.String()
+	r := []rune(s)
+	if len(r) <= compactTranscriptCap {
+		return s
+	}
+	const marker = "\n[... middle of the conversation omitted ...]\n"
+	head := compactTranscriptCap / 4
+	tail := compactTranscriptCap - head - len([]rune(marker))
+	return string(r[:head]) + marker + string(r[len(r)-tail:])
 }
 
 // messages returns the request context: the system prompt first (never

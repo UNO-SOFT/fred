@@ -299,8 +299,8 @@ func (se *Session) writeHeader() error {
 	return os.WriteFile(se.path, append(b, '\n'), 0o600)
 }
 
-// Append records one message in memory and persists it.
-func (se *Session) Append(m provider.Message) error {
+// toWire converts a message to its persisted form.
+func toWire(m provider.Message) wireMessage {
 	wm := wireMessage{
 		T:          "msg",
 		Role:       string(m.Role),
@@ -310,7 +310,12 @@ func (se *Session) Append(m provider.Message) error {
 	for _, tc := range m.ToolCalls {
 		wm.ToolCalls = append(wm.ToolCalls, wireToolCall{ID: tc.ID, Name: tc.Name, Arguments: tc.Arguments})
 	}
-	b, err := json.Marshal(wm)
+	return wm
+}
+
+// Append records one message in memory and persists it.
+func (se *Session) Append(m provider.Message) error {
+	b, err := json.Marshal(toWire(m))
 	if err != nil {
 		return fmt.Errorf("session: encode message: %v", err)
 	}
@@ -331,6 +336,50 @@ func (se *Session) Append(m provider.Message) error {
 func (se *Session) Clear() error {
 	se.msgs = nil
 	return se.writeHeader()
+}
+
+// Replace rewrites the conversation, keeping the same session id, creation
+// time and model. It is used for compaction. The rewrite is atomic (temp file
+// + rename), so a crash cannot leave a half-written session.
+func (se *Session) Replace(msgs []provider.Message) error {
+	var b strings.Builder
+	h, err := json.Marshal(header{T: "header", ID: se.ID, Created: se.Created, Model: se.model})
+	if err != nil {
+		return fmt.Errorf("session: encode header: %v", err)
+	}
+	b.Write(h)
+	b.WriteByte('\n')
+	for _, m := range msgs {
+		wm, err := json.Marshal(toWire(m))
+		if err != nil {
+			return fmt.Errorf("session: encode message: %v", err)
+		}
+		b.Write(wm)
+		b.WriteByte('\n')
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(se.path), ".rewrite-*.jsonl")
+	if err != nil {
+		return fmt.Errorf("session: rewrite %s: %v", se.ID, err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // no-op after a successful rename
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return fmt.Errorf("session: rewrite %s: %v", se.ID, err)
+	}
+	if _, err := tmp.WriteString(b.String()); err != nil {
+		tmp.Close()
+		return fmt.Errorf("session: rewrite %s: %v", se.ID, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("session: rewrite %s: %v", se.ID, err)
+	}
+	if err := os.Rename(tmpName, se.path); err != nil {
+		return fmt.Errorf("session: rewrite %s: %v", se.ID, err)
+	}
+	se.msgs = append([]provider.Message(nil), msgs...)
+	return nil
 }
 
 func toMessage(wm wireMessage) provider.Message {
