@@ -10,6 +10,7 @@ import (
 
 	"github.com/UNO-SOFT/fred/internal/config"
 	"github.com/UNO-SOFT/fred/internal/mcp"
+	"github.com/UNO-SOFT/fred/internal/memory"
 	"github.com/UNO-SOFT/fred/internal/sandbox"
 	"github.com/UNO-SOFT/fred/internal/session"
 	"github.com/UNO-SOFT/fred/internal/skills"
@@ -19,19 +20,20 @@ import (
 
 // BuildRegistry assembles fred's full tool surface: the built-in tools plus
 // each configured MCP server's tools, namespaced as mcp_<server>_<tool>.
-// The session backs the todo tools; nil disables their persistence (calls
-// still work in memory? no: they report an error).
+// The session backs the todo tools and mem the memory tools; nil disables
+// them (calls report an error).
 //
 // An MCP server that cannot be reached or listed does not fail the whole
 // build: its tools are skipped and the problem is returned in warnings so
 // the user sees it in the banner.
-func BuildRegistry(ctx context.Context, res *config.Resolved, runner *sandbox.Runner, se *session.Session) (*tools.Registry, []string, error) {
+func BuildRegistry(ctx context.Context, res *config.Resolved, runner *sandbox.Runner, se *session.Session, mem *memory.Store) (*tools.Registry, []string, error) {
 	reg := tools.NewRegistry()
 	deps := &builtin.Deps{
 		Res:     res,
 		Runner:  runner,
 		Store:   skills.New(res, runner),
 		Session: se,
+		Memory:  mem,
 	}
 	for _, t := range builtin.All(deps) {
 		if err := reg.Add(t); err != nil {

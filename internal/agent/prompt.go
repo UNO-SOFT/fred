@@ -43,6 +43,11 @@ func systemPrompt(res *config.Resolved, orchestrate bool) string {
 	b.WriteString("\n## Tool result conventions\n")
 	b.WriteString("- <tool_call_error>...</tool_call_error>: the call failed or the tool is unknown. Fix the problem or choose another approach; do not retry the identical failing call.\n")
 
+	b.WriteString("\n## Memory\n")
+	b.WriteString("- Before a substantial task, use memory_search to recall relevant facts, lessons, warnings and guides. Search project memory for this repository and global memory for general knowledge.\n")
+	b.WriteString("- After learning something durable, save it with memory_save: a short title and a self-contained content with concrete identifiers. Use \"project\" scope for facts about this repository and \"global\" for reusable knowledge. Do not save transient task state or secrets.\n")
+	b.WriteString("- Use memory_link to relate fragments (supports, contradicts, supersedes, related_to) and memory_practice after applying a guide, reporting whether it worked.\n")
+
 	b.WriteString("\n## Working style\n")
 	b.WriteString("- Be concise. Do the work, then summarize what changed and how it was verified.\n")
 	b.WriteString("- Inspect with read, list, grep and glob before writing.\n")

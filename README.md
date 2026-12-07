@@ -109,6 +109,12 @@ Built-in tools (all sandboxed):
 | `load_skill` | load a skill by name as instructions |
 | `todo_write` | replace the mission's task checklist |
 | `todo_read` | read the current task checklist |
+| `memory_save` | store a durable fact, pattern, lesson, warning or guide |
+| `memory_search` | search project and global memory |
+| `memory_read` | read one fragment and its relations |
+| `memory_delete` | delete an obsolete fragment |
+| `memory_link` | relate two fragments (supports, contradicts, ...) |
+| `memory_practice` | record that a guide was used and whether it worked |
 | `task` | delegate one self-contained part of the plan to a subagent |
 
 MCP stdio servers add tools namespaced as `mcp_<server>_<tool>`. See
@@ -119,7 +125,7 @@ discover and load them with `list_skills` / `load_skill`.
 
 ## Commands (interactive mode)
 
-`/help` `/tools` `/model [name]` `/provider [name]` `/sessions` `/resume <id>` `/clear` `/compact [note]` `/context` `/todo` `/exit`
+`/help` `/tools` `/model [name]` `/provider [name]` `/sessions` `/resume <id>` `/clear` `/compact [note]` `/context` `/todo` `/memory [query]` `/exit`
 
 `/compact` asks the model to summarize the conversation and replaces the
 context with that summary, so a long session can continue without carrying
@@ -181,6 +187,24 @@ commander). Three roles are available:
 Delegation is optional; small questions and single edits are done directly.
 A subagent does not see the parent conversation, so the prompt it receives
 must be complete.
+
+### Memory
+
+fred keeps durable memory across sessions, in the spirit of
+[lemma](https://github.com/xenitV1/lemma). Fragments have a type (`fact`,
+`pattern`, `lesson`, `warning`, `context` or `guide`), a title, content and
+optional tags. They live in two JSON files:
+
+- project — `<cwd>/.fred/memory.json`, for facts about this repository;
+- global — `$XDG_DATA_HOME/fred/memory.json` (or
+  `~/.local/share/fred/memory.json`), for reusable knowledge.
+
+The model writes them with `memory_save`, searches them with
+`memory_search` before substantial work, and relates them with
+`memory_link` (`supports`, `contradicts`, `supersedes`, `related_to`).
+`memory_practice` tracks how often a guide helped. `/memory [query]` lists or
+searches fragments from the TUI. Nothing is recorded automatically: memory
+only contains what the model (or you) chose to save.
 
 In interactive mode you can also start a line with `!` to run a command
 directly in your shell (e.g. `!git diff`). The command runs in your own

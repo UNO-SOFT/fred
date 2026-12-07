@@ -15,6 +15,7 @@ import (
 	"context"
 
 	"github.com/UNO-SOFT/fred/internal/config"
+	"github.com/UNO-SOFT/fred/internal/memory"
 	"github.com/UNO-SOFT/fred/internal/sandbox"
 	"github.com/UNO-SOFT/fred/internal/session"
 	"github.com/UNO-SOFT/fred/internal/skills"
@@ -28,6 +29,8 @@ type Deps struct {
 	Store  *skills.Store
 	// Session backs the todo_write/todo_read tools (nil disables them).
 	Session *session.Session
+	// Memory backs the memory_* tools (nil disables them).
+	Memory *memory.Store
 }
 
 // All returns fred's built-in tools.
@@ -46,6 +49,12 @@ func All(d *Deps) []tools.Tool {
 		&loadSkillTool{d: d},
 		&todoWriteTool{d: d},
 		&todoReadTool{d: d},
+		&memorySaveTool{d: d},
+		&memorySearchTool{d: d},
+		&memoryReadTool{d: d},
+		&memoryDeleteTool{d: d},
+		&memoryLinkTool{d: d},
+		&memoryPracticeTool{d: d},
 	}
 }
 

@@ -153,6 +153,20 @@ small model; requests at or above it use the provider's configured `model`.
 A failed classification is reported as an `[error]` event and the turn falls
 back to the configured model, so routing never blocks work.
 
+## Memory
+
+Memory has no configuration keys. Fragments are stored in two JSON files:
+
+| Scope | Path |
+|-------|------|
+| project | `<cwd>/.fred/memory.json` |
+| global | `$XDG_DATA_HOME/fred/memory.json` (or `~/.local/share/fred/memory.json`) |
+
+Both directories are created on the first write. The model manages the files
+through `memory_save`, `memory_search`, `memory_read`, `memory_delete`,
+`memory_link` and `memory_practice`; `/memory [query]` in the TUI lists or
+searches them.
+
 ## Full example
 
 ```toml

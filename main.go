@@ -31,6 +31,7 @@ import (
 
 	"github.com/UNO-SOFT/fred/internal/agent"
 	"github.com/UNO-SOFT/fred/internal/config"
+	"github.com/UNO-SOFT/fred/internal/memory"
 	"github.com/UNO-SOFT/fred/internal/provider"
 	"github.com/UNO-SOFT/fred/internal/router"
 	"github.com/UNO-SOFT/fred/internal/sandbox"
@@ -115,8 +116,12 @@ func Main() error {
 	if err != nil {
 		return err
 	}
+	mem, err := memory.NewStore(res.Cwd)
+	if err != nil {
+		return err
+	}
 
-	reg, warnings, err := agent.BuildRegistry(ctx, res, runner, se)
+	reg, warnings, err := agent.BuildRegistry(ctx, res, runner, se, mem)
 	if err != nil {
 		return err
 	}
@@ -133,6 +138,7 @@ func Main() error {
 	if !oneShotMode {
 		ui := tui.New(store, res, os.Stdout, true, warnings...)
 		a := agent.New(prov, reg, se, res)
+		a.SetMemory(mem)
 		if cfg.Autorouter.Enabled {
 			a.SetRouter(autoRoute(res, cfg.Autorouter))
 		}
@@ -157,6 +163,7 @@ func Main() error {
 
 	// One-shot: run the single turn and exit.
 	a := agent.New(prov, reg, se, res)
+	a.SetMemory(mem)
 	if cfg.Autorouter.Enabled {
 		a.SetRouter(autoRoute(res, cfg.Autorouter))
 	}

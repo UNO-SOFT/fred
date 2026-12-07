@@ -28,6 +28,7 @@ import (
 
 	"github.com/UNO-SOFT/fred/internal/agent"
 	"github.com/UNO-SOFT/fred/internal/config"
+	"github.com/UNO-SOFT/fred/internal/memory"
 	"github.com/UNO-SOFT/fred/internal/provider"
 	"github.com/UNO-SOFT/fred/internal/session"
 )
@@ -312,6 +313,8 @@ func (u *UI) command(ctx context.Context, line string) bool {
 		u.context()
 	case "/todo":
 		u.todo()
+	case "/memory":
+		u.memory(rest)
 	case "/tools":
 		u.tools()
 	case "/model":
@@ -348,7 +351,7 @@ func (u *UI) banner() {
 	for _, w := range u.warnings {
 		fmt.Fprintf(u.out, "  warning     : %s\n", w)
 	}
-	fmt.Fprintf(u.out, "  commands    : /help /tools /model [name] /provider [name] /sessions /resume <id> /clear /compact /context /todo /exit\n")
+	fmt.Fprintf(u.out, "  commands    : /help /tools /model [name] /provider [name] /sessions /resume <id> /clear /compact /context /todo /memory [query] /exit\n")
 }
 
 func (u *UI) help() {
@@ -366,6 +369,7 @@ terminal, your own responsibility).
   /compact [note]  summarize the conversation to shrink the context
   /context         show the estimated context size and compact threshold
   /todo            show the mission's task checklist
+  /memory [query]  list or search durable memory fragments
   /exit            leave (alias: /quit)
 !command           run command in the shell (bypasses the agent and sandbox)
 `)
@@ -594,6 +598,21 @@ func (u *UI) todo() {
 		return
 	}
 	fmt.Fprint(u.out, session.FormatTodo(items))
+}
+
+// memory shows stored memory fragments, optionally filtered by a query.
+func (u *UI) memory(query string) {
+	m := u.agent.Memory()
+	if m == nil {
+		fmt.Fprintln(u.out, "  error: memory is not available")
+		return
+	}
+	frags, err := m.Search(memory.All, query, 20)
+	if err != nil {
+		fmt.Fprintf(u.out, "  error: %v\n", err)
+		return
+	}
+	fmt.Fprint(u.out, memory.FormatList(frags))
 }
 
 // oneLine renders a possibly multiline value as a short single line.

@@ -14,6 +14,7 @@ import (
 
 	"github.com/UNO-SOFT/fred/internal/agent"
 	"github.com/UNO-SOFT/fred/internal/config"
+	"github.com/UNO-SOFT/fred/internal/memory"
 	"github.com/UNO-SOFT/fred/internal/provider"
 	"github.com/UNO-SOFT/fred/internal/session"
 	"github.com/UNO-SOFT/fred/internal/tools"
@@ -505,6 +506,29 @@ func TestTodo_Command(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("output %q does not contain %q", got, want)
 		}
+	}
+}
+
+// /memory lists or searches the durable memory fragments.
+func TestMemory_Command(t *testing.T) {
+	u, _ := newTestUI(t)
+	mem := memory.NewStoreFiles(
+		filepath.Join(t.TempDir(), "global.json"),
+		filepath.Join(t.TempDir(), "project.json"),
+	)
+	if _, err := mem.Add(memory.Project, memory.Fragment{
+		Type: "fact", Title: "build command", Content: "run make check",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	u.agent.SetMemory(mem)
+	var out strings.Builder
+	u.out = &out
+	if u.runLine(context.Background(), "/memory make") {
+		t.Error("/memory should not end the loop")
+	}
+	if got := out.String(); !strings.Contains(got, "[fact] build command (project)") {
+		t.Errorf("output %q does not contain the fragment", got)
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/UNO-SOFT/fred/internal/config"
+	"github.com/UNO-SOFT/fred/internal/memory"
 	"github.com/UNO-SOFT/fred/internal/provider"
 	"github.com/UNO-SOFT/fred/internal/session"
 	"github.com/UNO-SOFT/fred/internal/tools"
@@ -49,6 +50,7 @@ type Agent struct {
 	sysPrompt string // overrides SystemPrompt when non-empty (subagents)
 	route     RouteFunc
 	turnModel string // model chosen for the current turn
+	memory    *memory.Store
 }
 
 // New wires an agent over the provider, tool registry and session.
@@ -75,6 +77,12 @@ func (a *Agent) Tools() []tools.Tool { return a.reg.List() }
 
 // Session returns the backing session.
 func (a *Agent) Session() *session.Session { return a.se }
+
+// SetMemory wires the durable memory store (nil disables /memory).
+func (a *Agent) SetMemory(m *memory.Store) { a.memory = m }
+
+// Memory reports the durable memory store, or nil.
+func (a *Agent) Memory() *memory.Store { return a.memory }
 
 // SetSession switches the backing session (resume).
 func (a *Agent) SetSession(se *session.Session) { a.se = se }

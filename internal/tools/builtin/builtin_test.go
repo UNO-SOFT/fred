@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/UNO-SOFT/fred/internal/config"
+	"github.com/UNO-SOFT/fred/internal/memory"
 	"github.com/UNO-SOFT/fred/internal/sandbox"
 	"github.com/UNO-SOFT/fred/internal/session"
 	"github.com/UNO-SOFT/fred/internal/skills"
@@ -58,7 +59,11 @@ func newDeps(t *testing.T) *Deps {
 		t.Fatalf("config.LoadWithProvider: %v", err)
 	}
 	runner := sandbox.NewWithBinary(res, childBinary)
-	return &Deps{Res: res, Runner: runner, Store: skills.New(res, runner), Session: session.NewEphemeral("test-model")}
+	mem, err := memory.NewStore(cwd)
+	if err != nil {
+		t.Fatalf("memory.NewStore: %v", err)
+	}
+	return &Deps{Res: res, Runner: runner, Store: skills.New(res, runner), Session: session.NewEphemeral("test-model"), Memory: mem}
 }
 
 func writeFile(t *testing.T, cwd, rel, content string) {
@@ -412,8 +417,8 @@ func TestSpecsAreValidAndUnique(t *testing.T) {
 			t.Errorf("%s: Parameters is not valid JSON: %v", name, err)
 		}
 	}
-	if len(seen) != 13 {
-		t.Errorf("expected 13 built-in tools, got %d", len(seen))
+	if len(seen) != 19 {
+		t.Errorf("expected 19 built-in tools, got %d", len(seen))
 	}
 }
 
@@ -444,5 +449,63 @@ func TestTodoTools(t *testing.T) {
 	}
 	if got := d.Session.Todo(); len(got) != 2 {
 		t.Errorf("checklist changed after rejected writes: %+v", got)
+	}
+}
+
+// The memory tools save, search, link, practice and delete fragments.
+func TestMemoryTools(t *testing.T) {
+	d := newDeps(t)
+	out, err := run(t, d, "memory_save", `{"scope":"project","type":"fact","title":"build command","content":"run make check","tags":["go"]}`)
+	if err != nil {
+		t.Fatalf("memory_save: %v", err)
+	}
+	fields := strings.Fields(out)
+	if len(fields) < 2 || fields[0] != "saved" {
+		t.Fatalf("memory_save out = %q", out)
+	}
+	first := fields[1]
+
+	out, err = run(t, d, "memory_save", `{"scope":"project","type":"guide","title":"release steps","content":"tag, build, publish"}`)
+	if err != nil {
+		t.Fatalf("memory_save: %v", err)
+	}
+	fields = strings.Fields(out)
+	if len(fields) < 2 {
+		t.Fatalf("memory_save out = %q", out)
+	}
+	second := fields[1]
+
+	out, err = run(t, d, "memory_search", `{"query":"make check"}`)
+	if err != nil {
+		t.Fatalf("memory_search: %v", err)
+	}
+	if !strings.Contains(out, "build command") || !strings.Contains(out, "run make check") {
+		t.Errorf("memory_search out = %q", out)
+	}
+
+	if _, err := run(t, d, "memory_link", `{"from":"`+first+`","relation":"supports","to":"`+second+`"}`); err != nil {
+		t.Fatalf("memory_link: %v", err)
+	}
+	out, err = run(t, d, "memory_read", `{"id":"`+first+`"}`)
+	if err != nil {
+		t.Fatalf("memory_read: %v", err)
+	}
+	if !strings.Contains(out, "supports") || !strings.Contains(out, second) {
+		t.Errorf("memory_read relations = %q", out)
+	}
+
+	out, err = run(t, d, "memory_practice", `{"id":"`+second+`","success":true}`)
+	if err != nil {
+		t.Fatalf("memory_practice: %v", err)
+	}
+	if !strings.Contains(out, "uses=1") {
+		t.Errorf("memory_practice out = %q", out)
+	}
+
+	if _, err := run(t, d, "memory_delete", `{"id":"`+first+`"}`); err != nil {
+		t.Fatalf("memory_delete: %v", err)
+	}
+	if _, err := run(t, d, "memory_read", `{"id":"`+first+`"}`); err == nil {
+		t.Error("deleted fragment is still readable")
 	}
 }
