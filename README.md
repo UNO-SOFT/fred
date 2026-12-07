@@ -125,6 +125,12 @@ discover and load them with `list_skills` / `load_skill`.
 
 `/help` `/tools` `/model` `/sessions` `/resume <id>` `/clear` `/exit`
 
+In interactive mode you can also start a line with `!` to run a command
+directly in your shell (e.g. `!git diff`). The command runs in your own
+terminal — it does **not** go to the model, does **not** pass the approval
+gate, and is **not** sandboxed or recorded in the session. It is an escape
+hatch for quick shell access, not a way to bypass fred's safety model.
+
 ## Safety model (in one paragraph)
 
 Every tool call spawns a new child process of the fred binary

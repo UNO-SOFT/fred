@@ -13,9 +13,11 @@ package tui
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"sort"
 	"strings"
 
@@ -37,6 +39,9 @@ type UI struct {
 	in       *bufio.Scanner
 	warnings []string
 	tty      bool
+	// shell runs a "!command" escape line. It defaults to the real shell
+	// wired to os.Stdin/Stdout/Stderr; tests may replace it.
+	shell func(cmd string) error
 }
 
 // New returns a UI reading from stdin and writing to out. warnings (e.g. an
@@ -52,6 +57,7 @@ func New(store *session.Store, res *config.Resolved, out io.Writer, tty bool, wa
 		out:      out,
 		tty:      tty,
 		warnings: warnings,
+		shell:    defaultShell,
 	}
 }
 
@@ -75,14 +81,68 @@ func (u *UI) Run(ctx context.Context) {
 		if line == "" {
 			continue
 		}
-		if strings.HasPrefix(line, "/") {
-			if u.command(line) {
-				return // /exit
-			}
-			continue
+		if u.runLine(ctx, line) {
+			return
 		}
+	}
+}
+
+// runLine dispatches one non-empty line and reports whether the loop should
+// end (an explicit /exit or /quit). A "!" line is a shell escape, a "/" line
+// is a command, anything else is an agent turn.
+func (u *UI) runLine(ctx context.Context, line string) bool {
+	switch {
+	case strings.HasPrefix(line, "!"):
+		u.escape(line)
+	case strings.HasPrefix(line, "/"):
+		return u.command(line)
+	default:
 		u.turn(ctx, line)
 	}
+	return false
+}
+
+// escape runs a "!command" line in the user's shell, wired directly to the
+// terminal (os.Stdin, os.Stdout and os.Stderr). This is a deliberate escape
+// hatch: the command does NOT pass the agent, the approval gate or the
+// sandbox, and is not recorded in the session. It is the user's own shell,
+// run in their own terminal — exactly what they would get if they had typed
+// it directly. A non-zero exit is the command's status, not a fred error.
+func (u *UI) escape(line string) {
+	cmd := strings.TrimSpace(line[1:])
+	if cmd == "" {
+		return
+	}
+	if u.shell == nil {
+		u.shell = defaultShell
+	}
+	if err := u.shell(cmd); err != nil {
+		fmt.Fprintf(u.out, "  shell error: %v\n", err)
+	}
+}
+
+// defaultShell runs cmd in the user's shell ($SHELL, else /bin/sh), with
+// stdin/stdout/stderr passed straight through to the terminal. It returns an
+// error only for a spawn failure (no shell found, etc.); a non-zero exit is
+// returned as nil.
+func defaultShell(cmd string) error {
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = "/bin/sh"
+	}
+	c := exec.Command(shell, "-c", cmd)
+	c.Stdin = os.Stdin
+	c.Stdout = os.Stdout
+	c.Stderr = os.Stderr
+	err := c.Run()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 // turn runs one agent turn and prints progress and the answer.
@@ -176,7 +236,10 @@ func (u *UI) banner() {
 }
 
 func (u *UI) help() {
-	fmt.Fprintln(u.out, `Type a message to send it to the model; lines starting with "/" are commands.
+	fmt.Fprint(u.out, `Type a message to send it to the model.
+Lines starting with "/" are commands; lines starting with "!" run a command
+directly in your shell (not sent to the model, not sandboxed — your own
+terminal, your own responsibility).
   /help            this help
   /tools           list the available tools
   /model           show the active provider and model
@@ -184,6 +247,7 @@ func (u *UI) help() {
   /resume <id>     switch to an existing session
   /clear           clear the conversation context (same session id)
   /exit            leave (alias: /quit)
+!command           run command in the shell (bypasses the agent and sandbox)
 `)
 }
 

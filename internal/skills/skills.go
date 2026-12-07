@@ -9,7 +9,7 @@
 // layouts:
 //
 //   - <name>.md directly in a skill dir: the skill is named <name>;
-//   - <name>/SKILL.md in a direct subdirectory: the skill is named <name>.
+//   - <name>/SKILL.md in a subdirectory: the skill is named <name>.
 //
 // The name identifies it to load_skill. Skills are plain instructional
 // text the model can load on demand; they are read through the same
@@ -58,8 +58,9 @@ func validName(s string) bool {
 }
 
 // List returns the available skills across all configured directories,
-// including skills in subdirectories (each with a SKILL.md). A missing
-// directory is not an error (it simply contributes nothing).
+// including skills in subdirectories (a subdirectory counts only if it
+// contains a SKILL.md). A missing directory is not an error (it simply
+// contributes nothing).
 func (s *Store) List(ctx context.Context) ([]Skill, error) {
 	var out []Skill
 	seen := map[string]bool{}
@@ -80,11 +81,15 @@ func (s *Store) List(ctx context.Context) ([]Skill, error) {
 			if !validName(c.name) || seen[c.name] {
 				continue
 			}
-			// A directory only counts as a skill if it actually has a
-			// SKILL.md (a stray directory without one must not show up
-			// here only to fail on load).
-			if _, err := s.read(ctx, dir, c.path); err != nil {
-				continue
+			if c.probe {
+				// Directory-based candidate: it is a skill only if it
+				// actually has a SKILL.md.
+				if _, err := s.read(ctx, dir, c.path); err != nil {
+					if !isNotExist(err) {
+						return nil, fmt.Errorf("skills: list %s: %v", dir, err)
+					}
+					continue
+				}
 			}
 			seen[c.name] = true
 			out = append(out, Skill{Name: c.name, Dir: dir, Path: c.path})
@@ -133,17 +138,24 @@ func (s *Store) read(ctx context.Context, dir, path string) (string, error) {
 }
 
 // candidate is a possible skill within one skill directory: the file
-// path relative to the directory and the skill name it would carry.
+// path relative to the directory, the skill name it carries, and whether
+// its existence must be probed (directory-based candidates).
 type candidate struct {
-	name string
-	path string
+	name  string
+	path  string
+	probe bool
 }
 
-// candidates derives the candidate skills from one "list" output:
-// top-level *.md files (name = file name without .md) and subdirectories
-// (name = directory name, path = <dir>/SKILL.md). Symlinks are treated
-// by their name: *.md like files, everything else like directories; the
-// probe read in List decides which it really is.
+// candidates derives the candidate skills from one "list" output of the
+// skill directory's top level:
+//
+//   - a *.md file (or a symlink named *.md) -> name = file name without
+//     .md, no probe (the listing proves it exists);
+//   - a subdirectory (or a symlink named without .md) -> name = directory
+//     name, path = <dir>/SKILL.md, probed before being reported.
+//
+// Symlinks are classified by name only; a broken or mismatched symlink
+// simply fails its probe (or its load) and is dropped.
 func candidates(listOut string) []candidate {
 	var out []candidate
 	for _, line := range strings.Split(listOut, "\n") {
@@ -153,8 +165,7 @@ func candidates(listOut string) []candidate {
 			continue
 		}
 		kind, rest := line[:sp], line[sp+1:]
-		// rest: "<name> (<size>)"; the size suffix is the last " ("
-		// (a name may itself contain spaces, which is invalid anyway).
+		// rest: "<name> (<size>)"; drop the size suffix (the last " (").
 		if idx := strings.LastIndex(rest, " ("); idx > 0 {
 			rest = rest[:idx]
 		}
@@ -162,19 +173,14 @@ func candidates(listOut string) []candidate {
 		if name == "" {
 			continue
 		}
-		switch kind {
-		case "file":
+		if kind == "file" || (kind == "link" && strings.HasSuffix(name, ".md")) {
 			if !strings.HasSuffix(name, ".md") {
 				continue
 			}
 			out = append(out, candidate{name: strings.TrimSuffix(name, ".md"), path: name})
-		case "dir/", "link":
-			if strings.HasSuffix(name, ".md") {
-				// A symlink to a file named *.md.
-				out = append(out, candidate{name: strings.TrimSuffix(name, ".md"), path: name})
-			} else {
-				out = append(out, candidate{name: name, path: name + "/SKILL.md"})
-			}
+		} else {
+			// dir/ and non-.md links: treat as a directory with SKILL.md.
+			out = append(out, candidate{name: name, path: name + "/SKILL.md", probe: true})
 		}
 	}
 	return out

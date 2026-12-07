@@ -25,7 +25,7 @@ import (
 // maxRounds caps the tool-calling loop per turn: each round is one provider
 // request plus the execution of the tool calls it requested. Twenty is
 // generous for real work and bounds runaway loops.
-const maxRounds = 20
+const maxRounds = 200
 
 // Event is one observable step of a turn, for progress display.
 type Event struct {
