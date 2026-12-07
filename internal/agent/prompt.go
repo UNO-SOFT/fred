@@ -30,6 +30,9 @@ func systemPrompt(res *config.Resolved, orchestrate bool) string {
 
 	b.WriteString("## Environment\n")
 	fmt.Fprintf(&b, "- Working directory: %s\n", res.Cwd)
+	if res.Worktree != nil {
+		fmt.Fprintf(&b, "- This session runs in its own git worktree on branch %s. The main checkout is %s; do not merge or rebase it — leave that to the user.\n", res.Worktree.Branch, res.Worktree.Main)
+	}
 	b.WriteString("- File tool paths are RELATIVE to the working directory; absolute paths and \"..\" are rejected by the sandbox.\n")
 	if res.ProviderLocal {
 		b.WriteString("- The LLM endpoint is local: prompts and code do not leave this machine.\n")

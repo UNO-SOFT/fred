@@ -37,6 +37,7 @@ import (
 	"github.com/UNO-SOFT/fred/internal/sandbox"
 	"github.com/UNO-SOFT/fred/internal/session"
 	"github.com/UNO-SOFT/fred/internal/tui"
+	"github.com/UNO-SOFT/fred/internal/worktree"
 )
 
 // version is the fred version (kept in sync with the tui banner and the MCP
@@ -71,6 +72,7 @@ func Main() error {
 	oneShot := flags.Bool("p", false, "one-shot: run the prompt (args or stdin) and exit")
 	oneShotAlias := flags.Bool("print", false, "same as -p")
 	resumeID := flags.String("resume", "", "resume the session with this id")
+	worktreeFlag := flags.Bool("worktree", false, "run this session in its own git worktree")
 	showVersion := flags.Bool("version", false, "print the version and exit")
 	flags.Usage = usage
 	if err := flags.Parse(os.Args[1:]); err != nil {
@@ -88,6 +90,32 @@ func Main() error {
 	if err != nil {
 		return err
 	}
+	store, err := session.NewStore("")
+	if err != nil {
+		return err
+	}
+	se, err := openSession(store, cfg.DefaultProviderModel(), *resumeID)
+	if err != nil {
+		return err
+	}
+
+	// A session may run in its own git worktree. It is created before the
+	// sandbox lock (git runs unsandboxed) and becomes the working directory,
+	// so every tool and the system prompt see the isolated checkout.
+	projectRoot := cwd // project memory stays with the main checkout
+	useWorktree := *worktreeFlag || cfg.Worktree.Enabled
+	var wt *config.WorktreeInfo
+	if useWorktree {
+		wt, err = worktree.Setup(ctx, cwd, se.ID, cfg.Worktree.Dir)
+		if err != nil {
+			return err
+		}
+		if err := os.Chdir(wt.Path); err != nil {
+			return fmt.Errorf("enter worktree %s: %w", wt.Path, err)
+		}
+		cwd = wt.Path
+	}
+
 	if err := sandbox.RunMaster(ctx, sandbox.Policy{
 		RWDirs: []string{cwd},
 		TCP:    cfg.TCPPorts(),
@@ -99,6 +127,7 @@ func Main() error {
 	if err != nil {
 		return fmt.Errorf("resolve: %w", err)
 	}
+	res.Worktree = wt
 
 	prov, err := provider.New(providerConfig(res))
 	if err != nil {
@@ -108,15 +137,7 @@ func Main() error {
 	if err != nil {
 		return err
 	}
-	store, err := session.NewStore("")
-	if err != nil {
-		return err
-	}
-	se, err := openSession(store, res, *resumeID)
-	if err != nil {
-		return err
-	}
-	mem, err := memory.NewStore(res.Cwd)
+	mem, err := memory.NewStore(projectRoot)
 	if err != nil {
 		return err
 	}
@@ -232,11 +253,11 @@ func oneShotDetail(e agent.Event) string {
 }
 
 // openSession opens the resumed session or creates a fresh one.
-func openSession(store *session.Store, res *config.Resolved, id string) (*session.Session, error) {
+func openSession(store *session.Store, model, id string) (*session.Session, error) {
 	if id != "" {
 		return store.Open(id)
 	}
-	return store.Create(res.Provider.Model)
+	return store.Create(model)
 }
 
 // providerConfig returns the provider config with the resolved API key
@@ -262,6 +283,7 @@ Flags:
 		"  "+flagDefaultLine("provider", "name of the provider to use (default: [providers.X] with default=true)")+"\n"+
 		"  "+flagDefaultLine("p, -print", "one-shot: run the prompt (args or stdin) and exit")+"\n"+
 		"  "+flagDefaultLine("resume", "resume the session with this id")+"\n"+
+		"  "+flagDefaultLine("worktree", "run this session in its own git worktree")+"\n"+
 		"  "+flagDefaultLine("version", "print the version and exit")+"\n\n"+
 		"Config precedence: --config file > ./.fred.toml > ~/.config/fred/config.toml (TOML only).\nSessions are stored under ~/.local/share/fred/sessions (or $XDG_DATA_HOME).")
 }

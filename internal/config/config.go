@@ -50,7 +50,16 @@ type Config struct {
 	Provider       ProviderConfig            `json:"provider"` // legacy single [provider] table
 	Web            WebConfig                 `json:"web"`
 	Autorouter     AutorouterConfig          `json:"autorouter"`
+	Worktree       WorktreeConfig            `json:"worktree"`
 	providerSource string
+}
+
+// WorktreeConfig controls per-session git worktrees. When enabled, a new or
+// resumed session runs in its own worktree under Dir (default: the fred data
+// directory); merging the branch back is left to the user.
+type WorktreeConfig struct {
+	Enabled bool   `json:"enabled"`
+	Dir     string `json:"dir"`
 }
 
 // AutorouterConfig makes every turn first ask a small model how hard the
@@ -147,6 +156,17 @@ type Resolved struct {
 	// ProviderName is the name of the selected provider in Cfg.Providers
 	// ("default" when no named table was used).
 	ProviderName string
+
+	// Worktree is set when this session runs in its own git worktree.
+	Worktree *WorktreeInfo
+}
+
+// WorktreeInfo describes the git worktree backing a session.
+type WorktreeInfo struct {
+	Path    string `json:"path"`
+	Branch  string `json:"branch"`
+	Main    string `json:"main"`
+	Session string `json:"session"`
 }
 
 // Load reads and merges configuration from the given sources.
@@ -698,6 +718,12 @@ func providerNames(cfg *Config) []string {
 		names = append([]string{def}, names...)
 	}
 	return names
+}
+
+// DefaultProviderModel returns the model of the default provider. It labels
+// a session before the active provider is resolved.
+func (cfg *Config) DefaultProviderModel() string {
+	return cfg.Providers[defaultProviderName(cfg)].Model
 }
 
 func defaultProviderName(cfg *Config) string {

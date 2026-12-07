@@ -315,6 +315,8 @@ func (u *UI) command(ctx context.Context, line string) bool {
 		u.todo()
 	case "/memory":
 		u.memory(rest)
+	case "/worktree":
+		u.worktree()
 	case "/tools":
 		u.tools()
 	case "/model":
@@ -351,7 +353,7 @@ func (u *UI) banner() {
 	for _, w := range u.warnings {
 		fmt.Fprintf(u.out, "  warning     : %s\n", w)
 	}
-	fmt.Fprintf(u.out, "  commands    : /help /tools /model [name] /provider [name] /sessions /resume <id> /clear /compact /context /todo /memory [query] /exit\n")
+	fmt.Fprintf(u.out, "  commands    : /help /tools /model [name] /provider [name] /sessions /resume <id> /clear /compact /context /todo /memory [query] /worktree /exit\n")
 }
 
 func (u *UI) help() {
@@ -370,6 +372,7 @@ terminal, your own responsibility).
   /context         show the estimated context size and compact threshold
   /todo            show the mission's task checklist
   /memory [query]  list or search durable memory fragments
+  /worktree        show the session's git worktree and merge instructions
   /exit            leave (alias: /quit)
 !command           run command in the shell (bypasses the agent and sandbox)
 `)
@@ -613,6 +616,20 @@ func (u *UI) memory(query string) {
 		return
 	}
 	fmt.Fprint(u.out, memory.FormatList(frags))
+}
+
+// worktree shows the session's git worktree and how to merge or remove it.
+func (u *UI) worktree() {
+	w := u.res.Worktree
+	if w == nil {
+		fmt.Fprintln(u.out, "  not running in a git worktree (start with --worktree or set [worktree] enabled = true)")
+		return
+	}
+	fmt.Fprintf(u.out, "  worktree : %s\n", w.Path)
+	fmt.Fprintf(u.out, "  branch   : %s\n", w.Branch)
+	fmt.Fprintf(u.out, "  main     : %s\n", w.Main)
+	fmt.Fprintf(u.out, "  merge    : git -C %q merge %s\n", w.Main, w.Branch)
+	fmt.Fprintf(u.out, "  remove   : git -C %q worktree remove %q\n", w.Main, w.Path)
 }
 
 // oneLine renders a possibly multiline value as a short single line.

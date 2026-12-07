@@ -206,6 +206,28 @@ The model writes them with `memory_save`, searches them with
 searches fragments from the TUI. Nothing is recorded automatically: memory
 only contains what the model (or you) chose to save.
 
+### Session worktrees
+
+With `--worktree` (or `[worktree] enabled = true`) each session gets its own
+git worktree on branch `fred/<session-id>`, under
+`$XDG_DATA_HOME/fred/worktrees/<session-id>` by default. The worktree becomes
+the working directory, so every tool and file path is isolated: parallel
+sessions cannot overwrite each other's work. Project memory stays with the
+main checkout and is shared by all its worktrees.
+
+The worktree is left in place when fred exits. Merging and removing it is
+deliberately left to you:
+
+```sh
+git -C <main> merge fred/<session-id>
+git -C <main> worktree remove <worktree-path>
+```
+
+`/worktree` prints these paths and commands. Resuming a session
+(`fred --resume <id> --worktree`) re-enters its existing worktree; if the
+directory was deleted, fred refuses to start rather than silently discarding
+the record.
+
 In interactive mode you can also start a line with `!` to run a command
 directly in your shell (e.g. `!git diff`). The command runs in your own
 terminal — it does **not** go to the model, and is **not** sandboxed or

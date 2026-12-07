@@ -153,6 +153,21 @@ small model; requests at or above it use the provider's configured `model`.
 A failed classification is reported as an `[error]` event and the turn falls
 back to the configured model, so routing never blocks work.
 
+## `[worktree]`
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `enabled` | `false` | run every session in its own git worktree |
+| `dir` | `$XDG_DATA_HOME/fred/worktrees` | parent directory for session worktrees |
+
+When enabled (or with `--worktree`), fred creates a worktree on branch
+`fred/<session-id>` from the repository's `HEAD`, changes into it, and runs
+the whole session there. Tools and file paths are isolated from the main
+checkout, so parallel sessions cannot collide. Project memory
+(`<cwd>/.fred/memory.json`) stays with the main checkout. fred never merges
+or removes the worktree; `/worktree` prints the paths and the merge/remove
+commands.
+
 ## Memory
 
 Memory has no configuration keys. Fragments are stored in two JSON files:
