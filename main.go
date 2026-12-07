@@ -143,6 +143,7 @@ func Main() error {
 			a.SetProvider(pr)
 			return nil
 		})
+		ui.SetModelLister(a.Models)
 		ui.Run(ctx)
 		return nil
 	}

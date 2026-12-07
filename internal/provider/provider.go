@@ -77,10 +77,19 @@ type Response struct {
 	ToolCalls    []ToolCall
 }
 
+// ModelInfo describes one model offered by an endpoint.
+type ModelInfo struct {
+	ID      string
+	OwnedBy string // optional (OpenAI-compatible endpoints report this)
+}
+
 // Provider is a normalized LLM endpoint.
 type Provider interface {
 	// Complete performs one (possibly retried) non-streaming completion.
 	Complete(ctx context.Context, sessionID string, req Request) (Response, error)
+	// Models lists the models available at this endpoint. Endpoints without
+	// a model-listing API return an error; callers should show it to the user.
+	Models(ctx context.Context) ([]ModelInfo, error)
 	// Name reports the provider kind ("openai" or "anthropic").
 	Name() string
 }

@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -56,6 +57,39 @@ type anRequest struct {
 type anResponse struct {
 	StopReason string    `json:"stop_reason"`
 	Content    []anBlock `json:"content"`
+}
+
+type anModel struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"display_name,omitempty"`
+}
+
+type anModels struct {
+	Data    []anModel `json:"data"`
+	HasMore bool      `json:"has_more"`
+}
+
+// Models lists the models exposed by GET /v1/models (Anthropic). The first
+// page is enough for an interactive listing; the API returns all models when
+// no limit parameter is given.
+func (p *anthropicProvider) Models(ctx context.Context) ([]ModelInfo, error) {
+	data, err := p.ep.getJSON(ctx, "/v1/models")
+	if err != nil {
+		return nil, err
+	}
+	var resp anModels
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("provider: decode models response: %v (body: %s)", err, snippet(data))
+	}
+	out := make([]ModelInfo, 0, len(resp.Data))
+	for _, m := range resp.Data {
+		if m.ID == "" {
+			continue
+		}
+		out = append(out, ModelInfo{ID: m.ID, OwnedBy: m.DisplayName})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
 }
 
 // Name reports the provider kind.

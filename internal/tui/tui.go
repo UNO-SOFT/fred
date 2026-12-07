@@ -23,6 +23,7 @@ import (
 
 	"github.com/UNO-SOFT/fred/internal/agent"
 	"github.com/UNO-SOFT/fred/internal/config"
+	"github.com/UNO-SOFT/fred/internal/provider"
 	"github.com/UNO-SOFT/fred/internal/session"
 )
 
@@ -45,6 +46,9 @@ type UI struct {
 	// setProvider applies a named provider to the running agent. It is
 	// injected by main; tests may replace it.
 	setProvider func(name string) error
+	// listModels asks the active provider for the available models. Like
+	// setProvider it is injected from main and replaceable in tests.
+	listModels func(context.Context) ([]provider.ModelInfo, error)
 }
 
 // New returns a UI reading from stdin and writing to out. warnings (e.g. an
@@ -71,6 +75,12 @@ func (u *UI) SetAgent(a *agent.Agent) { u.agent = a }
 // SetProviderSwitch injects the callback used by /provider. It applies the
 // named provider to the config and to the running agent.
 func (u *UI) SetProviderSwitch(fn func(string) error) { u.setProvider = fn }
+
+// SetModelLister injects the callback used by /model to list the models
+// offered by the active provider.
+func (u *UI) SetModelLister(fn func(context.Context) ([]provider.ModelInfo, error)) {
+	u.listModels = fn
+}
 
 // Run starts the interactive loop under ctx; it returns on /exit, /quit or
 // EOF (piped stdin).
@@ -102,7 +112,7 @@ func (u *UI) runLine(ctx context.Context, line string) bool {
 	case strings.HasPrefix(line, "!"):
 		u.escape(line)
 	case strings.HasPrefix(line, "/"):
-		return u.command(line)
+		return u.command(ctx, line)
 	default:
 		u.turn(ctx, line)
 	}
@@ -189,7 +199,7 @@ func (u *UI) eventLine(e agent.Event) {
 }
 
 // command handles a /command. It reports whether the loop should end.
-func (u *UI) command(line string) bool {
+func (u *UI) command(ctx context.Context, line string) bool {
 	name := line
 	rest := ""
 	if i := strings.IndexByte(line, ' '); i >= 0 {
@@ -209,7 +219,7 @@ func (u *UI) command(line string) bool {
 	case "/tools":
 		u.tools()
 	case "/model":
-		u.model(rest)
+		u.model(ctx, rest)
 	case "/provider":
 		u.provider(rest)
 	case "/sessions":
@@ -242,7 +252,7 @@ func (u *UI) banner() {
 	for _, w := range u.warnings {
 		fmt.Fprintf(u.out, "  warning     : %s\n", w)
 	}
-	fmt.Fprintf(u.out, "  commands    : /help /tools /model [name] /provider <name> /sessions /resume <id> /clear /exit\n")
+	fmt.Fprintf(u.out, "  commands    : /help /tools /model [name] /provider [name] /sessions /resume <id> /clear /exit\n")
 }
 
 func (u *UI) help() {
@@ -252,7 +262,7 @@ directly in your shell (not sent to the model, not sandboxed — your own
 terminal, your own responsibility).
   /help            this help
   /tools           list the available tools
-  /model           show the active provider and model; /model <name> switches
+  /model           list models from the provider; /model <name> switches
   /provider        list configured providers; /provider <name> switches
   /sessions        list recent sessions
   /resume <id>     switch to an existing session
@@ -280,18 +290,12 @@ func (u *UI) tools() {
 	}
 }
 
-func (u *UI) model(arg string) {
+// model lists the models available from the active endpoint, or switches to
+// the named model. Switching is process-local: no config file is rewritten.
+func (u *UI) model(ctx context.Context, arg string) {
 	res := u.res
 	if arg == "" {
-		fmt.Fprintf(u.out, "  model  : %s\n", res.Provider.Model)
-		fmt.Fprintf(u.out, "  kind   : %s\n", res.Provider.Kind)
-		if res.Provider.BaseURL != "" {
-			fmt.Fprintf(u.out, "  base url: %s (%s)\n", res.Provider.BaseURL, res.ProviderSource)
-		}
-		if res.APIKeyPresent {
-			fmt.Fprintln(u.out, "  api key: present")
-		}
-		fmt.Fprintln(u.out, "  switch:   /model <name>")
+		u.listCurrentModels(ctx)
 		return
 	}
 	name := strings.Fields(arg)[0]
@@ -305,6 +309,56 @@ func (u *UI) model(arg string) {
 		return
 	}
 	fmt.Fprintf(u.out, "  model: %s → %s (%s, %s)\n", old, name, res.Provider.Kind, res.ProviderName)
+}
+
+// listCurrentModels queries the endpoint for its model list. When the
+// endpoint cannot answer (no /models route, no auth, offline, …) the active
+// model and its endpoint details are still shown, with the query error.
+func (u *UI) listCurrentModels(ctx context.Context) {
+	res := u.res
+	showCurrent := func() {
+		fmt.Fprintf(u.out, "  model   : %s (active)\n", res.Provider.Model)
+		fmt.Fprintf(u.out, "  kind    : %s\n", res.Provider.Kind)
+		if res.Provider.BaseURL != "" {
+			fmt.Fprintf(u.out, "  base url: %s (%s)\n", res.Provider.BaseURL, res.ProviderSource)
+		}
+		if res.APIKeyPresent {
+			fmt.Fprintln(u.out, "  api key : present")
+		}
+		fmt.Fprintln(u.out, "  switch:   /model <name>")
+	}
+	if u.listModels == nil {
+		showCurrent()
+		return
+	}
+	models, err := u.listModels(ctx)
+	if err != nil {
+		fmt.Fprintf(u.out, "  error listing models from provider: %v\n", err)
+		showCurrent()
+		return
+	}
+	fmt.Fprintf(u.out, "  models from %s (%s, active: %s):\n", res.ProviderName, res.Provider.Kind, res.Provider.Model)
+	current := res.Provider.Model
+	found := false
+	for _, m := range models {
+		mark := "  "
+		if m.ID == current {
+			mark = "* "
+			found = true
+		}
+		owner := ""
+		if m.OwnedBy != "" {
+			owner = "  (" + oneLine(m.OwnedBy) + ")"
+		}
+		fmt.Fprintf(u.out, "  %s%-40s%s\n", mark, m.ID, owner)
+	}
+	if !found {
+		fmt.Fprintf(u.out, "    (active model %s is not listed by the endpoint)\n", current)
+	}
+	if len(models) == 0 {
+		fmt.Fprintln(u.out, "    (no models reported)")
+	}
+	fmt.Fprintln(u.out, "  switch:   /model <name>")
 }
 
 // provider lists the configured providers, or switches to the named one.

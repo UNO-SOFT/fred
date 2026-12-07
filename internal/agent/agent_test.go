@@ -40,6 +40,10 @@ func (f *fakeProv) Complete(ctx context.Context, sessionID string, req provider.
 
 func (f *fakeProv) Name() string { return "fake" }
 
+func (f *fakeProv) Models(ctx context.Context) ([]provider.ModelInfo, error) {
+	return []provider.ModelInfo{{ID: "fake-model"}}, nil
+}
+
 // fakeTool is a scriptable tool.
 type fakeTool struct {
 	name string
@@ -63,7 +67,7 @@ func (f *fakeTool) Run(ctx context.Context, args string) (string, error) {
 func testRes(t *testing.T) *config.Resolved {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	res, err := config.Load(context.Background(), "", t.TempDir())
+	res, err := config.LoadWithProvider(context.Background(), "", t.TempDir(), "")
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}

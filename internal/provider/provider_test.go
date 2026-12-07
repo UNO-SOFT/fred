@@ -19,7 +19,8 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	retryBackoff = time.Millisecond // keep retry-path tests fast
+	strategy.Delay = time.Millisecond // keep retry-path tests fast
+	strategy.MaxDelay = time.Millisecond
 	m.Run()
 }
 
@@ -72,7 +73,7 @@ func TestOpenAIRequestAndResponse(t *testing.T) {
 	defer srv.Close()
 
 	p := newTestProvider(t, "openai", srv.URL)
-	resp, err := p.Complete(context.Background(), Request{
+	resp, err := p.Complete(context.Background(), "test-session", Request{
 		Model: "test-model",
 		Messages: []Message{
 			{Role: RoleSystem, Content: "you are fred"},
@@ -131,7 +132,7 @@ func TestOpenAIToolResultRoundTrip(t *testing.T) {
 	defer srv.Close()
 
 	p := newTestProvider(t, "openai", srv.URL)
-	if _, err := p.Complete(context.Background(), Request{
+	if _, err := p.Complete(context.Background(), "test-session", Request{
 		Model: "test-model",
 		Messages: []Message{
 			{Role: RoleUser, Content: "read a.txt"},
@@ -177,7 +178,7 @@ func TestAnthropicRequestAndResponse(t *testing.T) {
 	defer srv.Close()
 
 	p := newTestProvider(t, "anthropic", srv.URL)
-	resp, err := p.Complete(context.Background(), Request{
+	resp, err := p.Complete(context.Background(), "test-session", Request{
 		Model: "test-model",
 		Messages: []Message{
 			{Role: RoleSystem, Content: "you are fred"},
@@ -228,7 +229,7 @@ func TestAnthropicToolResultMergedIntoUserTurn(t *testing.T) {
 	defer srv.Close()
 
 	p := newTestProvider(t, "anthropic", srv.URL)
-	if _, err := p.Complete(context.Background(), Request{
+	if _, err := p.Complete(context.Background(), "test-session", Request{
 		Model: "test-model",
 		Messages: []Message{
 			{Role: RoleUser, Content: "list then read"},
@@ -277,7 +278,7 @@ func TestRetryOn500ThenSuccess(t *testing.T) {
 	defer srv.Close()
 
 	p := newTestProvider(t, "openai", srv.URL)
-	resp, err := p.Complete(context.Background(), Request{Model: "m", Messages: []Message{{Role: RoleUser, Content: "hi"}}})
+	resp, err := p.Complete(context.Background(), "test-session", Request{Model: "m", Messages: []Message{{Role: RoleUser, Content: "hi"}}})
 	if err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
@@ -306,7 +307,7 @@ func TestRetryOn429(t *testing.T) {
 	defer srv.Close()
 
 	p := newTestProvider(t, "openai", srv.URL)
-	if _, err := p.Complete(context.Background(), Request{Model: "m", Messages: []Message{{Role: RoleUser, Content: "hi"}}}); err != nil {
+	if _, err := p.Complete(context.Background(), "test-session", Request{Model: "m", Messages: []Message{{Role: RoleUser, Content: "hi"}}}); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
 	if n != 2 {
@@ -324,7 +325,7 @@ func TestNoRetryOn400(t *testing.T) {
 	defer srv.Close()
 
 	p := newTestProvider(t, "openai", srv.URL)
-	_, err := p.Complete(context.Background(), Request{Model: "m", Messages: []Message{{Role: RoleUser, Content: "hi"}}})
+	_, err := p.Complete(context.Background(), "test-session", Request{Model: "m", Messages: []Message{{Role: RoleUser, Content: "hi"}}})
 	if err == nil {
 		t.Fatal("expected error on 400")
 	}
@@ -347,11 +348,11 @@ func TestContextCancelledStopsRetry(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // already cancelled
 	start := time.Now()
-	_, err := p.Complete(ctx, Request{Model: "m", Messages: []Message{{Role: RoleUser, Content: "hi"}}})
+	_, err := p.Complete(ctx, "test-session", Request{Model: "m", Messages: []Message{{Role: RoleUser, Content: "hi"}}})
 	if err == nil {
 		t.Fatal("expected error")
 	}
-	if time.Since(start) > 2*retryBackoff {
+	if time.Since(start) > 100*time.Millisecond {
 		t.Errorf("took too long; context should short-circuit retries (%v)", time.Since(start))
 	}
 	_ = fmt.Sprintf // keep fmt import used if assertions change

@@ -131,8 +131,8 @@ marked `default = true`. In interactive mode, `/provider` lists them and
 (process-local only — the config file is not modified). `--provider <name>`
 selects the starting endpoint. See [docs/configuration.md](docs/configuration.md).
 
-`/model` shows the active provider and model; `/model <name>` switches the
-model used by the active endpoint (same endpoint, key and base URL — only the
+`/model` lists the models available from the active provider (queried from
+the endpoint); `/model <name>` switches the model used by the active endpoint (same endpoint, key and base URL — only the
 model in each request changes). This is process-local too: the config file is
 not modified. It is the quickest way to try a different model on an endpoint
 that serves several (e.g. a local gateway or proxy).

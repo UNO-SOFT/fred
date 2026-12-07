@@ -23,7 +23,7 @@ import (
 func newTestUI(t *testing.T) (*UI, *fakeProv) {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	res, err := config.Load(context.Background(), "", t.TempDir())
+	res, err := config.LoadWithProvider(context.Background(), "", t.TempDir(), "")
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
@@ -45,6 +45,9 @@ func newTestUI(t *testing.T) (*UI, *fakeProv) {
 // fakeProv is a scripted provider: it returns queued responses in order.
 type fakeProv struct {
 	resps []provider.Response
+	// models / modelsErr control what /model's listing returns.
+	models    []provider.ModelInfo
+	modelsErr error
 	// lastModel records the Model field of the most recent request, so
 	// tests can assert which model a turn was actually sent under.
 	lastModel string
@@ -61,6 +64,13 @@ func (f *fakeProv) Complete(ctx context.Context, sessionID string, req provider.
 }
 
 func (f *fakeProv) Name() string { return "fake" }
+
+func (f *fakeProv) Models(ctx context.Context) ([]provider.ModelInfo, error) {
+	if f.modelsErr != nil {
+		return nil, f.modelsErr
+	}
+	return f.models, nil
+}
 
 // A "!" line must invoke the shell with the command after the "!", trimmed.
 func TestEscape_RunsShellCommand(t *testing.T) {
@@ -259,7 +269,7 @@ func TestModel_Show(t *testing.T) {
 	var out strings.Builder
 	u.out = &out
 	u.res.Provider.Model = "show-model"
-	u.model("")
+	u.model(context.Background(), "")
 	got := out.String()
 	for _, want := range []string{"show-model", "switch:   /model"} {
 		if !strings.Contains(got, want) {
@@ -275,17 +285,22 @@ func TestModel_Select(t *testing.T) {
 	var out strings.Builder
 	u.out = &out
 	u.res.Provider.Model = "old-model"
-	u.res.Provider.Kind = "anthropic"
+	u.res.Provider.Kind = "openai"
 	u.res.Provider.BaseURL = "http://localhost:8080/v1"
+	named := u.res.Cfg.Providers[u.res.ProviderName]
+	named.Model = "old-model"
+	named.Kind = "openai"
+	named.BaseURL = "http://localhost:8080/v1"
+	u.res.Cfg.Providers[u.res.ProviderName] = named
 
-	u.model("new-model")
+	u.model(context.Background(), "new-model")
 	if u.res.Provider.Model != "new-model" {
 		t.Fatalf("model = %q, want new-model", u.res.Provider.Model)
 	}
 	if u.res.Cfg.Providers[u.res.ProviderName].Model != "new-model" {
 		t.Errorf("named table model = %q, want new-model", u.res.Cfg.Providers[u.res.ProviderName].Model)
 	}
-	if u.res.Provider.Kind != "anthropic" || u.res.Provider.BaseURL != "http://localhost:8080/v1" {
+	if u.res.Provider.Kind != "openai" || u.res.Provider.BaseURL != "http://localhost:8080/v1" {
 		t.Errorf("endpoint changed on a model switch: %+v", u.res.Provider)
 	}
 	if !strings.Contains(out.String(), "old-model") || !strings.Contains(out.String(), "new-model") {
@@ -293,14 +308,14 @@ func TestModel_Select(t *testing.T) {
 	}
 
 	out.Reset()
-	u.model("new-model")
+	u.model(context.Background(), "new-model")
 	if !strings.Contains(out.String(), "already using") {
 		t.Errorf("output = %q, want already-using notice", out.String())
 	}
 
 	// Whitespace around the argument is trimmed.
 	out.Reset()
-	u.model("  spaced-model  ")
+	u.model(context.Background(), "  spaced-model  ")
 	if u.res.Provider.Model != "spaced-model" {
 		t.Errorf("model = %q, want spaced-model", u.res.Provider.Model)
 	}
@@ -314,7 +329,7 @@ func TestModel_SwitchChangesRequest(t *testing.T) {
 	u.out = &out
 
 	u.res.Provider.Model = "first-model"
-	u.model("second-model")
+	u.model(context.Background(), "second-model")
 	if u.res.Provider.Model != "second-model" {
 		t.Fatalf("model = %q, want second-model", u.res.Provider.Model)
 	}
@@ -329,4 +344,66 @@ func TestModel_SwitchChangesRequest(t *testing.T) {
 	if first.lastModel != "second-model" {
 		t.Errorf("request model = %q, want second-model (switch did not reach the wire)", first.lastModel)
 	}
+}
+
+// /model with no argument lists the models reported by the active endpoint,
+// marking the current one and keeping the switch hint.
+func TestModel_ListsProviderModels(t *testing.T) {
+	u, prov := newTestUI(t)
+	var out strings.Builder
+	u.out = &out
+	u.res.Provider.Model = "second-model"
+	prov.models = []provider.ModelInfo{
+		{ID: "first-model", OwnedBy: "local"},
+		{ID: "second-model"},
+		{ID: "third-model"},
+	}
+	u.SetModelLister(u.agent.Models)
+
+	u.model(context.Background(), "")
+	got := out.String()
+	for _, want := range []string{"first-model", "* second-model", "third-model", "local", "switch:   /model"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output %q does not contain %q", got, want)
+		}
+	}
+}
+
+// If the endpoint does not implement /models (or is offline), /model still
+// shows the active model, the endpoint and the error.
+func TestModel_ListErrorFallsBack(t *testing.T) {
+	u, prov := newTestUI(t)
+	var out strings.Builder
+	u.out = &out
+	u.res.Provider.Model = "current-model"
+	prov.modelsErr = errors.New("provider: HTTP 404: not found")
+	u.SetModelLister(u.agent.Models)
+
+	u.model(context.Background(), "")
+	got := out.String()
+	for _, want := range []string{"HTTP 404", "current-model (active)", "switch:   /model"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output %q does not contain %q", got, want)
+		}
+	}
+}
+
+// The /model command needs the command context: cancellation reaches the
+// model-listing request.
+func TestModel_ListUsesCommandContext(t *testing.T) {
+	u, _ := newTestUI(t)
+	var out strings.Builder
+	u.out = &out
+	ctx, cancel := context.WithCancel(context.Background())
+	u.SetModelLister(func(got context.Context) ([]provider.ModelInfo, error) {
+		if got != ctx {
+			t.Error("listing did not receive the command context")
+		}
+		return nil, nil
+	})
+	u.model(ctx, "")
+	if !strings.Contains(out.String(), "no models reported") {
+		t.Errorf("output = %q, want empty-list notice", out.String())
+	}
+	cancel()
 }

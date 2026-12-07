@@ -76,6 +76,50 @@ func (e *endpoint) postJSON(ctx context.Context, sessionID, path string, body []
 	return nil, fmt.Errorf("provider: gave up after 3 attempts: %v", lastErr)
 }
 
+// getJSON GETs baseURL+path with the endpoint's auth headers and retries
+// transient failures like postJSON does; it returns the raw response body
+// for a 2xx status. Listing endpoints need no session id.
+func (e *endpoint) getJSON(ctx context.Context, path string) ([]byte, error) {
+	var lastErr error
+	for iter := strategy.Start(); ; {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.baseURL+path, nil)
+		if err != nil {
+			return nil, fmt.Errorf("provider: %v", err)
+		}
+		req.Header.Set("Accept", "application/json")
+		if e.apiKey != "" {
+			h := e.authHeader
+			if h == "" {
+				h = "Authorization"
+			}
+			req.Header.Set(h, e.authPrefix+e.apiKey)
+		}
+		resp, err := e.hc.Do(req)
+		if err != nil {
+			lastErr = err
+			if !iter.Next(ctx.Done()) {
+				break
+			}
+			continue
+		}
+		data, rerr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if rerr != nil {
+			lastErr = rerr
+			continue
+		}
+		switch {
+		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
+			lastErr = fmt.Errorf("provider: HTTP %d: %s", resp.StatusCode, snippet(data))
+			continue // retry
+		case resp.StatusCode >= 400:
+			return nil, fmt.Errorf("provider: HTTP %d: %s", resp.StatusCode, snippet(data))
+		}
+		return data, nil
+	}
+	return nil, fmt.Errorf("provider: gave up after 3 attempts: %v", lastErr)
+}
+
 // snippet truncates a response body for error messages.
 func snippet(b []byte) string {
 	s := strings.TrimSpace(string(b))

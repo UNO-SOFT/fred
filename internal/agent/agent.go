@@ -68,6 +68,12 @@ func (a *Agent) SetProvider(prov provider.Provider) { a.prov = prov }
 // Model reports the active model name.
 func (a *Agent) Model() string { return a.res.Provider.Model }
 
+// Models asks the active endpoint which models it serves. It is used by the
+// /model command to list available models and to validate names.
+func (a *Agent) Models(ctx context.Context) ([]provider.ModelInfo, error) {
+	return a.prov.Models(ctx)
+}
+
 // Run executes one user turn: it appends the user message, loops
 // provider-completes and tool executions until the model stops calling
 // tools, and returns the final answer.
