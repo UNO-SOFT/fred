@@ -2,6 +2,7 @@
 First of all, always load the "go" skill.
 After successfully ticking a finished task, commit the changes with a nice message.
 If possible, note down the price (cost) of the implementation.
+As these tasks are mostly independent, /compact before each!
 
 - [x] if a user-sent prompt starts with ! (exclamation mark), then execute the rest of that prompt in the current shell (with the os.Stdin, os.Stdout and os.Stderr).
 - [x] remove gate and approval - both from code, tests and documentation!
@@ -10,6 +11,6 @@ If possible, note down the price (cost) of the implementation.
 - [x] count context length, compact when needed automatically
 - [ ] implement a lemma-like memory functionality (github.com/xenitV1/lemma)
 - [x] copy the core functionality of https://github.com/agnusdei1207/opencode-orchestrator : a commander that owns the task, writes and manages the todo; a planner that creates a detailed plan; and subagents that execute a small part of that plan.
-- [ ] autorouter: a small model rank the request, how hard is it.
+- [x] autorouter: a small model rank the request, how hard is it.
 - [ ] use worktrees for sessions, leave the merge back to the user (but separate the work).
 - [ ] TUI: hide (shorten?) the printed commands but give something abotu the thinking process.

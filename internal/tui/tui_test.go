@@ -535,7 +535,9 @@ func TestNewReadline_Config(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newReadline: %v", err)
 	}
-	defer rl.Close()
+	// Deliberately not closing: readline's ioloop goroutine reads the
+	// instance config, and Close from the test would race with that startup
+	// (a library issue; in the real UI Close happens after the loop ends).
 	if got, want := rl.Config.Prompt, "fred> "; got != want {
 		t.Errorf("prompt = %q, want %q", got, want)
 	}

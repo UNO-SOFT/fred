@@ -138,6 +138,21 @@ Skills are markdown files named `[a-z0-9_-].md`; the model discovers them via
 
 See [mcp.md](mcp.md) for the lifecycle model.
 
+## `[autorouter]`
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `enabled` | `false` | rank each request and pick the model per turn |
+| `model` | – | small model used for ranking and for easy requests (required when enabled) |
+| `threshold` | `3` | difficulty (1–5) at or above which the configured provider model is used |
+
+When enabled, each user turn first sends a short classification request to
+`autorouter.model` on the active endpoint. The reply is read as a digit 1–5
+(1 = trivial, 5 = very hard). Requests below `threshold` are answered by the
+small model; requests at or above it use the provider's configured `model`.
+A failed classification is reported as an `[error]` event and the turn falls
+back to the configured model, so routing never blocks work.
+
 ## Full example
 
 ```toml

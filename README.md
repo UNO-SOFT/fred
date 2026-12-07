@@ -133,6 +133,19 @@ context size and, when it exceeds 80% of the configured `context_window`
 and the threshold. The estimate is approximate — fred has no tokenizer — and
 `context_window = -1` disables the automatic path.
 
+With `[autorouter]` enabled, each turn first asks a small model how hard the
+request is (1–5). Requests below `threshold` (default 3) are answered by
+`model`; harder ones go to the configured provider model. This keeps small
+questions and edits cheap without sending hard work to a weak model. A failed
+classification falls back to the configured model.
+
+```toml
+[autorouter]
+enabled   = true
+model     = "gpt-4o-mini"
+threshold = 3
+```
+
 On a terminal the input line has readline-style editing: arrow keys move the
 cursor / recall earlier lines, Ctrl-A/E jump to line start/end, Ctrl-K/U/W
 kill text, and Ctrl-R searches the history. History is persisted in

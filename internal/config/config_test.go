@@ -317,6 +317,43 @@ func TestContextWindow(t *testing.T) {
 	}
 }
 
+// The autorouter needs a model when enabled and a threshold in 1..5; the
+// threshold defaults to 3.
+func TestAutorouter(t *testing.T) {
+	writeUserCfg(t, "")
+	cwd := t.TempDir()
+
+	if got := resolveCfg(t, "", cwd, "").Cfg.Autorouter; got.Enabled || got.Threshold != 3 {
+		t.Errorf("autorouter = %+v, want disabled with threshold 3", got)
+	}
+
+	writeProjectCfg(t, cwd, "[autorouter]\nenabled = true\nmodel = \"small\"\n")
+	got := resolveCfg(t, "", cwd, "").Cfg.Autorouter
+	if !got.Enabled || got.Model != "small" || got.Threshold != 3 {
+		t.Errorf("autorouter = %+v, want enabled/small/3", got)
+	}
+
+	writeProjectCfg(t, cwd, "[autorouter]\nenabled = true\nmodel = \"small\"\nthreshold = 5\n")
+	if got := resolveCfg(t, "", cwd, "").Cfg.Autorouter.Threshold; got != 5 {
+		t.Errorf("threshold = %d, want 5", got)
+	}
+
+	writeProjectCfg(t, cwd, "[autorouter]\nenabled = true\n")
+	if _, err := Load(context.Background(), "", cwd); err == nil {
+		t.Error("enabled autorouter without a model was accepted")
+	}
+
+	writeProjectCfg(t, cwd, "[autorouter]\nenabled = true\nmodel = \"small\"\nthreshold = 6\n")
+	if _, err := Load(context.Background(), "", cwd); err == nil {
+		t.Error("threshold 6 was accepted")
+	}
+
+	writeProjectCfg(t, cwd, "[autorouter]\nmodel = \"small\"\n")
+	if _, err := Load(context.Background(), "", cwd); err != nil {
+		t.Errorf("disabled autorouter with a model should load: %v", err)
+	}
+}
+
 func TestExplicitConfig(t *testing.T) {
 	writeUserCfg(t, "")
 	cwd := t.TempDir()

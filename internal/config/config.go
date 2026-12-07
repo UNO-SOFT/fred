@@ -49,7 +49,17 @@ type Config struct {
 	Providers      map[string]ProviderConfig `json:"providers"`
 	Provider       ProviderConfig            `json:"provider"` // legacy single [provider] table
 	Web            WebConfig                 `json:"web"`
+	Autorouter     AutorouterConfig          `json:"autorouter"`
 	providerSource string
+}
+
+// AutorouterConfig makes every turn first ask a small model how hard the
+// request is. Easy requests (difficulty below Threshold) are answered by the
+// small model; hard ones by the configured provider model.
+type AutorouterConfig struct {
+	Enabled   bool   `json:"enabled"`
+	Model     string `json:"model"`
+	Threshold int    `json:"threshold"` // difficulty 1..5; default 3
 }
 
 // ProviderConfig selects and pins the LLM endpoint.
@@ -331,6 +341,9 @@ func applyDefaults(cfg *Config) {
 		p.applyDefaults()
 		cfg.Providers[k] = p
 	}
+	if cfg.Autorouter.Threshold == 0 {
+		cfg.Autorouter.Threshold = 3
+	}
 
 	if cfg.Bash.Timeout == "" {
 		cfg.Bash.Timeout = "120s"
@@ -376,6 +389,14 @@ func validate(cfg *Config) error {
 	for k, p := range cfg.Providers {
 		if err := p.validate(); err != nil {
 			return fmt.Errorf("%s: %w", k, err)
+		}
+	}
+	if cfg.Autorouter.Enabled {
+		if strings.TrimSpace(cfg.Autorouter.Model) == "" {
+			return fmt.Errorf("config: autorouter.model is required when autorouter.enabled = true")
+		}
+		if cfg.Autorouter.Threshold < 1 || cfg.Autorouter.Threshold > 5 {
+			return fmt.Errorf("config: autorouter.threshold must be between 1 and 5, got %d", cfg.Autorouter.Threshold)
 		}
 	}
 

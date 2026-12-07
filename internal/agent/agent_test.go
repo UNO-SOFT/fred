@@ -571,6 +571,60 @@ func TestTaskTool_Planner(t *testing.T) {
 	}
 }
 
+// The autorouter chooses the model for the turn, and a routing failure
+// falls back to the configured model instead of aborting.
+func TestRun_Router(t *testing.T) {
+	prov := &fakeProv{resps: []provider.Response{{Content: "hi"}}}
+	res := testRes(t)
+	a := New(prov, tools.NewRegistry(), newSession(t), res)
+	var events []Event
+	a.OnEvents(func(e Event) { events = append(events, e) })
+	a.SetRouter(func(ctx context.Context, input string) (string, string, error) {
+		return "cheap-model", "difficulty 1/5 → cheap-model", nil
+	})
+	if _, err := a.Run(context.Background(), "hello"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if prov.last.Model != "cheap-model" {
+		t.Errorf("request model = %q, want cheap-model", prov.last.Model)
+	}
+	var sawRoute bool
+	for _, e := range events {
+		if e.Kind == "route" && strings.Contains(e.Detail, "cheap-model") {
+			sawRoute = true
+		}
+	}
+	if !sawRoute {
+		t.Errorf("no route event in %+v", events)
+	}
+}
+
+func TestRun_RouterErrorFallsBack(t *testing.T) {
+	prov := &fakeProv{resps: []provider.Response{{Content: "hi"}}}
+	res := testRes(t)
+	a := New(prov, tools.NewRegistry(), newSession(t), res)
+	var events []Event
+	a.OnEvents(func(e Event) { events = append(events, e) })
+	a.SetRouter(func(ctx context.Context, input string) (string, string, error) {
+		return "", "", errors.New("ranker down")
+	})
+	if _, err := a.Run(context.Background(), "hello"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if prov.last.Model != res.Provider.Model {
+		t.Errorf("request model = %q, want the configured %q", prov.last.Model, res.Provider.Model)
+	}
+	var sawErr bool
+	for _, e := range events {
+		if e.Kind == "error" && e.Tool == "autorouter" {
+			sawErr = true
+		}
+	}
+	if !sawErr {
+		t.Errorf("no autorouter error event in %+v", events)
+	}
+}
+
 func TestSystemPrompt(t *testing.T) {
 	res := testRes(t)
 	p := SystemPrompt(res)

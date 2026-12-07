@@ -35,6 +35,10 @@ type Event struct {
 	Detail string // the args or the error text
 }
 
+// RouteFunc chooses the model for one turn. detail is a short human-readable
+// explanation shown to the user. Returning an empty model keeps the default.
+type RouteFunc func(ctx context.Context, input string) (model, detail string, err error)
+
 // Agent is one fred conversation against one provider.
 type Agent struct {
 	prov      provider.Provider
@@ -43,6 +47,8 @@ type Agent struct {
 	res       *config.Resolved
 	events    func(Event)
 	sysPrompt string // overrides SystemPrompt when non-empty (subagents)
+	route     RouteFunc
+	turnModel string // model chosen for the current turn
 }
 
 // New wires an agent over the provider, tool registry and session.
@@ -57,6 +63,9 @@ func NewWithSystemPrompt(prov provider.Provider, reg *tools.Registry, se *sessio
 	a.sysPrompt = prompt
 	return a
 }
+
+// SetRouter installs the per-turn model chooser (nil disables routing).
+func (a *Agent) SetRouter(fn RouteFunc) { a.route = fn }
 
 // OnEvents sets the progress sink (nil = quiet).
 func (a *Agent) OnEvents(fn func(Event)) { a.events = fn }
@@ -94,6 +103,17 @@ func (a *Agent) Models(ctx context.Context) ([]provider.ModelInfo, error) {
 // failures, context cancellation and session write failures propagate.
 func (a *Agent) Run(ctx context.Context, input string) (string, error) {
 	a.maybeCompact(ctx)
+	a.turnModel = a.res.Provider.Model
+	if a.route != nil {
+		model, detail, err := a.route(ctx, input)
+		switch {
+		case err != nil:
+			a.emit(Event{Tool: "autorouter", Kind: "error", Detail: err.Error()})
+		case model != "":
+			a.turnModel = model
+			a.emit(Event{Tool: "autorouter", Kind: "route", Detail: detail})
+		}
+	}
 	if err := a.se.Append(provider.Message{Role: provider.RoleUser, Content: input}); err != nil {
 		return "", err
 	}
@@ -102,7 +122,7 @@ func (a *Agent) Run(ctx context.Context, input string) (string, error) {
 			return "", err
 		}
 		resp, err := a.prov.Complete(ctx, a.se.ID, provider.Request{
-			Model:     a.res.Provider.Model,
+			Model:     a.turnModel,
 			Messages:  a.messages(),
 			Tools:     a.reg.Specs(),
 			MaxTokens: a.res.Provider.MaxTokens,

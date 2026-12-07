@@ -32,6 +32,7 @@ import (
 	"github.com/UNO-SOFT/fred/internal/agent"
 	"github.com/UNO-SOFT/fred/internal/config"
 	"github.com/UNO-SOFT/fred/internal/provider"
+	"github.com/UNO-SOFT/fred/internal/router"
 	"github.com/UNO-SOFT/fred/internal/sandbox"
 	"github.com/UNO-SOFT/fred/internal/session"
 	"github.com/UNO-SOFT/fred/internal/tui"
@@ -132,6 +133,9 @@ func Main() error {
 	if !oneShotMode {
 		ui := tui.New(store, res, os.Stdout, true, warnings...)
 		a := agent.New(prov, reg, se, res)
+		if cfg.Autorouter.Enabled {
+			a.SetRouter(autoRoute(res, cfg.Autorouter))
+		}
 		ui.SetAgent(a)
 		ui.SetProviderSwitch(func(name string) error {
 			pc, err := res.SelectProvider(name)
@@ -153,7 +157,35 @@ func Main() error {
 
 	// One-shot: run the single turn and exit.
 	a := agent.New(prov, reg, se, res)
+	if cfg.Autorouter.Enabled {
+		a.SetRouter(autoRoute(res, cfg.Autorouter))
+	}
 	return oneShotRun(ctx, a, flags.Args())
+}
+
+// autoRoute builds the per-turn model chooser for the autorouter. The
+// classification call (and easy tasks) use ar.Model on the active endpoint;
+// hard tasks use the configured provider model. The endpoint is read at call
+// time, so /provider keeps working.
+func autoRoute(res *config.Resolved, ar config.AutorouterConfig) agent.RouteFunc {
+	return func(ctx context.Context, input string) (string, string, error) {
+		pc := providerConfig(res)
+		pc.Model = ar.Model
+		ranker, err := provider.New(pc)
+		if err != nil {
+			return "", "", err
+		}
+		score, err := router.New(ranker, ar.Model).Classify(ctx, input)
+		if err != nil {
+			return "", "", err
+		}
+		if score >= ar.Threshold {
+			return res.Provider.Model,
+				fmt.Sprintf("difficulty %d/5 (≥%d) → %s", score, ar.Threshold, res.Provider.Model), nil
+		}
+		return ar.Model,
+			fmt.Sprintf("difficulty %d/5 (<%d) → %s", score, ar.Threshold, ar.Model), nil
+	}
 }
 
 // oneShotRun executes a single turn and exits: the prompt comes from the
