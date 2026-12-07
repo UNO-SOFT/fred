@@ -154,10 +154,14 @@ type candidate struct {
 //   - a subdirectory (or a symlink named without .md) -> name = directory
 //     name, path = <dir>/SKILL.md, probed before being reported.
 //
+// Files are returned before directories, so that a <name>.md file wins over
+// a <name>/SKILL.md directory of the same name (the same precedence Load
+// applies). The listing itself is not ordered by kind.
+//
 // Symlinks are classified by name only; a broken or mismatched symlink
 // simply fails its probe (or its load) and is dropped.
 func candidates(listOut string) []candidate {
-	var out []candidate
+	var files, dirs []candidate
 	for _, line := range strings.Split(listOut, "\n") {
 		line = strings.TrimSpace(line)
 		sp := strings.IndexByte(line, ' ')
@@ -177,13 +181,13 @@ func candidates(listOut string) []candidate {
 			if !strings.HasSuffix(name, ".md") {
 				continue
 			}
-			out = append(out, candidate{name: strings.TrimSuffix(name, ".md"), path: name})
+			files = append(files, candidate{name: strings.TrimSuffix(name, ".md"), path: name})
 		} else {
 			// dir/ and non-.md links: treat as a directory with SKILL.md.
-			out = append(out, candidate{name: name, path: name + "/SKILL.md", probe: true})
+			dirs = append(dirs, candidate{name: name, path: name + "/SKILL.md", probe: true})
 		}
 	}
-	return out
+	return append(files, dirs...)
 }
 
 // isNotExist reports whether a sandbox error is a "file/directory not found".

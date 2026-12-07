@@ -1,9 +1,10 @@
 module github.com/UNO-SOFT/fred
 
-go 1.26.0
+go 1.27.0
 
 require (
 	github.com/adrg/xdg v0.5.3
+	github.com/chzyer/readline v1.5.1
 	github.com/landlock-lsm/go-landlock v0.11.2
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/pelletier/go-toml/v2 v2.4.3
