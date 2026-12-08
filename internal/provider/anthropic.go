@@ -58,6 +58,22 @@ type anRequest struct {
 type anResponse struct {
 	StopReason string    `json:"stop_reason"`
 	Content    []anBlock `json:"content"`
+	Usage      *anUsage  `json:"usage"`
+}
+
+// anUsage is the Anthropic token accounting block.
+type anUsage struct {
+	InputTokens  int `json:"input_tokens"`
+	OutputTokens int `json:"output_tokens"`
+}
+
+// toUsage maps the wire block into the normalized Usage. A nil block yields
+// a zero Usage, meaning "not reported".
+func (u *anUsage) toUsage() Usage {
+	if u == nil {
+		return Usage{}
+	}
+	return Usage{PromptTokens: u.InputTokens, CompletionTokens: u.OutputTokens}
 }
 
 type anModel struct {
@@ -180,7 +196,7 @@ func (p *anthropicProvider) Complete(ctx context.Context, sessionID string, req 
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return Response{}, fmt.Errorf("provider: decode response: %v (body: %s)", err, snippet(data))
 	}
-	out := Response{FinishReason: resp.StopReason}
+	out := Response{FinishReason: resp.StopReason, Usage: resp.Usage.toUsage()}
 	for _, b := range resp.Content {
 		switch b.Type {
 		case "text":

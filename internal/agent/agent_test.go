@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/UNO-SOFT/fred/internal/config"
 	"github.com/UNO-SOFT/fred/internal/provider"
@@ -700,6 +701,230 @@ func TestBuildRegistry_BuiltinOnly(t *testing.T) {
 	} {
 		if !seen[name] {
 			t.Errorf("registry missing built-in tool %q", name)
+		}
+	}
+}
+
+// statsEvents filters the stats events out of an event log.
+func statsEvents(events []Event) []Event {
+	var out []Event
+	for _, e := range events {
+		if e.Kind == "stats" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// Every tool call is followed by a stats event carrying the context size,
+// the token counts and the completion call's wall time.
+func TestRun_StatsAfterEachToolCall(t *testing.T) {
+	tool := &fakeTool{name: "calc", out: "4"}
+	reg := tools.NewRegistry()
+	if err := reg.Add(tool); err != nil {
+		t.Fatal(err)
+	}
+	prov := &fakeProv{resps: []provider.Response{
+		{
+			Reasoning: "let me add",
+			ToolCalls: []provider.ToolCall{{ID: "c1", Name: "calc", Arguments: `{"x":2}`}},
+			Usage:     provider.Usage{PromptTokens: 500, CompletionTokens: 40},
+		},
+		{
+			// Two calls in one round: each gets its own stats event, and
+			// the context grows between them as the results are appended.
+			ToolCalls: []provider.ToolCall{
+				{ID: "c2", Name: "calc", Arguments: `{"x":3}`},
+				{ID: "c3", Name: "calc", Arguments: `{"x":4}`},
+			},
+			Usage: provider.Usage{PromptTokens: 700, CompletionTokens: 20},
+		},
+		{Content: "done"},
+	}}
+	se := newSession(t)
+	res := testRes(t)
+	res.Provider.ContextWindow = 128000
+	a := New(prov, reg, se, res)
+	var events []Event
+	a.OnEvents(func(e Event) { events = append(events, e) })
+
+	if _, err := a.Run(context.Background(), "2+2"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	stats := statsEvents(events)
+	if len(stats) != 3 {
+		t.Fatalf("stats events = %d, want one per tool call (3): %+v", len(stats), events)
+	}
+	first := stats[0].Stats
+	if first == nil {
+		t.Fatal("stats event carries no Stats payload")
+	}
+	if first.PromptTokens != 500 || first.CompletionTokens != 40 {
+		t.Errorf("token counts = %d/%d, want the endpoint's 500/40",
+			first.PromptTokens, first.CompletionTokens)
+	}
+	if first.Estimated {
+		t.Error("endpoint-reported counts must not be marked estimated")
+	}
+	if first.Window != 128000 {
+		t.Errorf("window = %d, want 128000", first.Window)
+	}
+	if first.ContextTokens <= 0 {
+		t.Errorf("context tokens = %d, want a positive estimate", first.ContextTokens)
+	}
+	// The context includes the tool result appended by this round, so it is
+	// larger than when the call was made.
+	if first.ContextTokens < first.PromptTokens {
+		t.Errorf("context %d smaller than the request %d", first.ContextTokens, first.PromptTokens)
+	}
+	if got := stats[1].Stats.PromptTokens; got != 700 {
+		t.Errorf("second completion's prompt tokens = %d, want 700", got)
+	}
+	// Both calls of that round report the same completion ...
+	if stats[2].Stats.PromptTokens != 700 {
+		t.Errorf("third stats prompt tokens = %d, want 700", stats[2].Stats.PromptTokens)
+	}
+	// ... but the context estimate grows once the first result is in.
+	if stats[2].Stats.ContextTokens <= stats[1].Stats.ContextTokens {
+		t.Errorf("context did not grow between calls: %d then %d",
+			stats[1].Stats.ContextTokens, stats[2].Stats.ContextTokens)
+	}
+	if d := stats[0].Detail; d == "" || d != stats[0].Stats.String() {
+		t.Errorf("stats detail = %q, want the rendered Stats", d)
+	}
+}
+
+// Without reported usage the completion size is estimated, and the event
+// says so.
+func TestRun_StatsEstimatesWithoutUsage(t *testing.T) {
+	tool := &fakeTool{name: "calc", out: "4"}
+	reg := tools.NewRegistry()
+	if err := reg.Add(tool); err != nil {
+		t.Fatal(err)
+	}
+	prov := &fakeProv{resps: []provider.Response{
+		{Content: strings.Repeat("x", 400), ToolCalls: []provider.ToolCall{{ID: "c1", Name: "calc", Arguments: "{}"}}},
+		{Content: "done"},
+	}}
+	se := newSession(t)
+	a := New(prov, reg, se, testRes(t))
+	var events []Event
+	a.OnEvents(func(e Event) { events = append(events, e) })
+
+	if _, err := a.Run(context.Background(), "go"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	stats := statsEvents(events)
+	if len(stats) != 1 {
+		t.Fatalf("stats events = %d, want 1", len(stats))
+	}
+	st := stats[0].Stats
+	if !st.Estimated {
+		t.Error("estimate not marked estimated")
+	}
+	if st.PromptTokens != 0 {
+		t.Errorf("prompt tokens = %d, want 0 (not reported)", st.PromptTokens)
+	}
+	if st.CompletionTokens < 100 {
+		t.Errorf("completion tokens = %d, want the ~100-token estimate of 400 chars", st.CompletionTokens)
+	}
+}
+
+// A turn that never calls a tool emits no stats event: there is nothing
+// between the user and the answer to report on.
+func TestRun_NoStatsWithoutToolCalls(t *testing.T) {
+	prov := &fakeProv{resps: []provider.Response{{Content: "hi"}}}
+	a := New(prov, tools.NewRegistry(), newSession(t), testRes(t))
+	var events []Event
+	a.OnEvents(func(e Event) { events = append(events, e) })
+
+	if _, err := a.Run(context.Background(), "hello"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if n := len(statsEvents(events)); n != 0 {
+		t.Errorf("stats events = %d, want 0", n)
+	}
+}
+
+func TestStats_TokensPerSecond(t *testing.T) {
+	st := Stats{CompletionTokens: 100, Duration: 4 * time.Second}
+	if got := st.TokensPerSecond(); got != 25 {
+		t.Errorf("TokensPerSecond = %v, want 25", got)
+	}
+	for _, zero := range []Stats{
+		{CompletionTokens: 100},                         // no duration
+		{Duration: time.Second},                         // no tokens
+		{CompletionTokens: 100, Duration: -time.Second}, // nonsense duration
+	} {
+		if got := zero.TokensPerSecond(); got != 0 {
+			t.Errorf("TokensPerSecond(%+v) = %v, want 0", zero, got)
+		}
+	}
+}
+
+// The stats line is compact and omits what it does not know.
+func TestStats_String(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		st   Stats
+		want string
+	}{
+		{
+			name: "full",
+			st: Stats{
+				ContextTokens: 12345, Window: 128000,
+				PromptTokens: 12000, CompletionTokens: 212, Duration: 4900 * time.Millisecond,
+			},
+			want: "context ~12.3k/128k (9%) · 212 tok in 4.9s = 43.3 tok/s",
+		},
+		{
+			name: "endpoint count far from the estimate",
+			st: Stats{
+				ContextTokens: 4000, Window: 128000, PromptTokens: 9000, CompletionTokens: 10,
+			},
+			want: "context ~4k/128k (3%) · reported 9k · 10 tok",
+		},
+		{
+			name: "estimated",
+			st: Stats{
+				ContextTokens: 1000, Window: 8000, Estimated: true,
+				CompletionTokens: 50, Duration: 2 * time.Second,
+			},
+			want: "context ~1k/8k (12%) · ~50 tok in 2s = 25 tok/s",
+		},
+		{
+			name: "no window",
+			st:   Stats{ContextTokens: 950, CompletionTokens: 10, Duration: time.Second},
+			want: "context ~950 tokens · 10 tok in 1s = 10 tok/s",
+		},
+		{
+			name: "context only",
+			st:   Stats{ContextTokens: 400},
+			want: "context ~400 tokens",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.st.String(); got != tc.want {
+				t.Errorf("String() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFormatHelpers(t *testing.T) {
+	for _, tc := range []struct {
+		got, want string
+	}{
+		{formatTokens(999), "999"},
+		{formatTokens(1500), "1.5k"},
+		{formatTokens(2_000_000), "2M"},
+		{formatDuration(72 * time.Second), "1m12s"},
+		{formatDuration(800 * time.Millisecond), "0.8s"},
+		{formatSpeed(123.4), "123"},
+		{formatSpeed(43.27), "43.3"},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("format helper = %q, want %q", tc.got, tc.want)
 		}
 	}
 }

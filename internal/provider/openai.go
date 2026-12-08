@@ -67,6 +67,22 @@ type oaResponse struct {
 		} `json:"message"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
+	Usage *oaUsage `json:"usage"`
+}
+
+// oaUsage is the OpenAI-compatible token accounting block.
+type oaUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+}
+
+// toUsage maps the wire block into the normalized Usage. A nil block (some
+// endpoints omit it) yields a zero Usage, meaning "not reported".
+func (u *oaUsage) toUsage() Usage {
+	if u == nil {
+		return Usage{}
+	}
+	return Usage{PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens}
 }
 
 // Complete performs an OpenAI /chat/completions call.
@@ -123,7 +139,7 @@ func (p *openaiProvider) Complete(ctx context.Context, sessionID string, req Req
 		return Response{}, fmt.Errorf("provider: empty choices in response")
 	}
 	ch := resp.Choices[0]
-	out := Response{Content: ch.Message.Content, FinishReason: ch.FinishReason}
+	out := Response{Content: ch.Message.Content, FinishReason: ch.FinishReason, Usage: resp.Usage.toUsage()}
 	out.Reasoning = strings.TrimSpace(ch.Message.ReasoningContent)
 	if out.Reasoning == "" {
 		out.Reasoning = strings.TrimSpace(ch.Message.Reasoning)

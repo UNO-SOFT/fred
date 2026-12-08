@@ -369,6 +369,8 @@ func (u *UI) eventLine(e agent.Event) {
 		fmt.Fprintf(u.out, "  [compact] %s\n", oneLine(e.Detail))
 	case "route":
 		fmt.Fprintf(u.out, "  [route] %s\n", oneLine(e.Detail))
+	case "stats":
+		fmt.Fprintf(u.out, "  [stats] %s\n", oneLine(e.Detail))
 	case "error":
 		fmt.Fprintf(u.out, "  [error] %s: %s\n", e.Tool, oneLine(e.Detail))
 	case "unknown":

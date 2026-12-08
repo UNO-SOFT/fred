@@ -145,6 +145,21 @@ write payloads), `[thinking]` for provider reasoning, and `[model]` for the
 model's narration before tool calls. The full tool arguments stay in the
 session file, not on the terminal.
 
+After every tool call fred also prints a `[stats]` line with the
+context size and the speed of the completion that requested the tools:
+
+```
+  -> bash go test ./...
+  [stats] context ~12.3k/128k (9%) · 212 tok in 4.9s = 43.3 tok/s
+```
+
+The context figure is the same estimate `/context` shows (system prompt,
+messages and tool specs). The token count and the speed come from the
+endpoint's `usage` block when it reports one; otherwise fred estimates the
+generated tokens and marks the count with `~`. Two endpoints report tokens
+differently, so the speed is an average over the whole (non-streaming) call,
+not a live rate. One-shot mode (`fred -p …`) prints the same line to stderr.
+
 On a color terminal the model's answer is rendered as Markdown: styled
 headings, emphasis, inline and fenced code, lists, quotes, links and simple
 tables. Rendering is dependency-free and honors `NO_COLOR`; when stdout is

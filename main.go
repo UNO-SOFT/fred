@@ -236,6 +236,10 @@ func oneShotRun(ctx context.Context, a *agent.Agent, args []string) error {
 		return fmt.Errorf("no prompt (pass one as arguments or on stdin)")
 	}
 	a.OnEvents(func(e agent.Event) {
+		if e.Kind == "stats" {
+			fmt.Fprintf(os.Stderr, "fred: %s\n", oneShotDetail(e))
+			return
+		}
 		fmt.Fprintf(os.Stderr, "fred: tool %s (%s): %s\n", e.Tool, e.Kind, oneShotDetail(e))
 	})
 	out, err := a.Run(ctx, input)

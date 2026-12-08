@@ -4,6 +4,7 @@ After successfully ticking a finished task, commit the changes with a nice messa
 If possible, note down the price (cost) of the implementation.
 As these tasks are mostly independent, /compact before each!
 
+- [x] print the context size and speed (tok/s) after each tool call.
 - [x] if a user-sent prompt starts with ! (exclamation mark), then execute the rest of that prompt in the current shell (with the os.Stdin, os.Stdout and os.Stderr).
 - [x] remove gate and approval - both from code, tests and documentation!
 - [x] history-recall readline-like edit - use https://github.com/chzyer/readline

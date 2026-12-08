@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/UNO-SOFT/fred/internal/agent"
 	"github.com/UNO-SOFT/fred/internal/config"
@@ -763,5 +764,28 @@ func TestInterrupt_NoTurnInFlight(t *testing.T) {
 	}
 	if err := ctx.Err(); err != nil {
 		t.Fatalf("session context canceled by the interrupt: %v", err)
+	}
+}
+
+// A stats event prints as a [stats] progress line with the context size and
+// the generation speed.
+func TestEventLine_Stats(t *testing.T) {
+	u, _ := newTestUI(t)
+	var out strings.Builder
+	u.out = &out
+	st := agent.Stats{
+		ContextTokens: 12345, Window: 128000,
+		CompletionTokens: 212, Duration: 4 * time.Second,
+	}
+	u.eventLine(agent.Event{Kind: "stats", Detail: st.String(), Stats: &st})
+	got := out.String()
+	if !strings.HasPrefix(got, "  [stats] context ~12.3k/128k (9%)") {
+		t.Errorf("output = %q, want a [stats] line with the context size", got)
+	}
+	if !strings.Contains(got, "212 tok in 4s = 53 tok/s") {
+		t.Errorf("output = %q, want the token speed", got)
+	}
+	if !strings.HasSuffix(got, "\n") {
+		t.Errorf("output = %q, want a trailing newline", got)
 	}
 }

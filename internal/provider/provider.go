@@ -70,12 +70,24 @@ type Request struct {
 	MaxTokens int
 }
 
+// Usage reports the token counts of one completion, when the endpoint
+// reports them. A zero field means "not reported": callers estimate then.
+type Usage struct {
+	// PromptTokens is the size of the request context the endpoint saw,
+	// including the system prompt, the messages and the tool specs.
+	PromptTokens int
+	// CompletionTokens is the size of the generated answer, including
+	// reasoning, if any.
+	CompletionTokens int
+}
+
 // Response is a normalized completion response.
 type Response struct {
 	Content      string
 	Reasoning    string // provider-specific thinking/reasoning text, if any
 	FinishReason string
 	ToolCalls    []ToolCall
+	Usage        Usage
 }
 
 // ModelInfo describes one model offered by an endpoint.

@@ -412,3 +412,29 @@ func TestContextCancelledStopsRetry(t *testing.T) {
 	}
 	_ = fmt.Sprintf // keep fmt import used if assertions change
 }
+
+// Both wire formats report token usage; it is normalized into Response.Usage.
+// An endpoint that omits the block leaves the zero Usage ("not reported").
+func TestUsageMapping(t *testing.T) {
+	var oa oaResponse
+	if err := json.Unmarshal([]byte(`{"choices":[],"usage":{"prompt_tokens":1200,"completion_tokens":34}}`), &oa); err != nil {
+		t.Fatalf("decode openai usage: %v", err)
+	}
+	if got, want := oa.Usage.toUsage(), (Usage{PromptTokens: 1200, CompletionTokens: 34}); got != want {
+		t.Errorf("openai usage = %+v, want %+v", got, want)
+	}
+	if got := (*oaUsage)(nil).toUsage(); got != (Usage{}) {
+		t.Errorf("missing openai usage = %+v, want zero", got)
+	}
+
+	var an anResponse
+	if err := json.Unmarshal([]byte(`{"content":[],"usage":{"input_tokens":900,"output_tokens":12}}`), &an); err != nil {
+		t.Fatalf("decode anthropic usage: %v", err)
+	}
+	if got, want := an.Usage.toUsage(), (Usage{PromptTokens: 900, CompletionTokens: 12}); got != want {
+		t.Errorf("anthropic usage = %+v, want %+v", got, want)
+	}
+	if got := (*anUsage)(nil).toUsage(); got != (Usage{}) {
+		t.Errorf("missing anthropic usage = %+v, want zero", got)
+	}
+}
