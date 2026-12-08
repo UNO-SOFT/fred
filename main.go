@@ -212,6 +212,15 @@ func Main(ctx context.Context, s *cli.State) error {
 	if gitDir := config.ResolveGitDir(cwd); gitDir != "" && gitDir != filepath.Join(cwd, ".git") {
 		masterRW = append(masterRW, gitDir)
 	}
+	// Project state (.fred: memory.json, skills) lives in the main checkout
+	// and must stay writable from a worktree session: the memory store and
+	// the skill directories are anchored there, not in the worktree.
+	if projectRoot != cwd {
+		fredDir := filepath.Join(projectRoot, ".fred")
+		if isDir(fredDir) {
+			masterRW = append(masterRW, fredDir)
+		}
+	}
 
 	if err := sandbox.RunMaster(ctx, sandbox.Policy{
 		RWDirs: masterRW,
@@ -225,6 +234,15 @@ func Main(ctx context.Context, s *cli.State) error {
 		return fmt.Errorf("resolve: %w", err)
 	}
 	res.Worktree = wt
+	// The config resolves the write roots against the session cwd (the
+	// worktree); the main checkout's .fred is project state that belongs
+	// to the session too, so grant it to the sandboxed children as well.
+	if projectRoot != cwd {
+		fredDir := filepath.Join(projectRoot, ".fred")
+		if isDir(fredDir) {
+			res.WriteRoots = append(res.WriteRoots, fredDir)
+		}
+	}
 
 	prov, err := provider.New(providerConfig(res))
 	if err != nil {
@@ -577,4 +595,10 @@ func isTTY(f *os.File) bool {
 		return false
 	}
 	return fi.Mode()&os.ModeCharDevice != 0
+}
+
+// isDir reports whether path exists and is a directory.
+func isDir(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.IsDir()
 }

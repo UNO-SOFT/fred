@@ -151,7 +151,7 @@ context size and the speed of the completion that requested the tools:
 
 ```
   -> bash go test ./...
-  [stats] context ~12.3k/128k (9%) · 212 tok in 4.9s = 43.3 tok/s
+  [stats] context ~12.3k/128k[9%] · 43.3t/s
 ```
 
 The context figure is the same estimate `/context` shows (system prompt,

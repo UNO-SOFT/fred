@@ -875,14 +875,14 @@ func TestStats_String(t *testing.T) {
 				ContextTokens: 12345, Window: 128000,
 				PromptTokens: 12000, CompletionTokens: 212, Duration: 4900 * time.Millisecond,
 			},
-			want: "context ~12.3k/128k (9%) · 212 tok in 4.9s = 43.3 tok/s",
+			want: "context ~12.3k/128k[9%] · 43.3t/s",
 		},
 		{
 			name: "endpoint count far from the estimate",
 			st: Stats{
 				ContextTokens: 4000, Window: 128000, PromptTokens: 9000, CompletionTokens: 10,
 			},
-			want: "context ~4k/128k (3%) · reported 9k · 10 tok",
+			want: "context ~4k/128k[3%] · reported 9k · 10 tok",
 		},
 		{
 			name: "estimated",
@@ -890,12 +890,12 @@ func TestStats_String(t *testing.T) {
 				ContextTokens: 1000, Window: 8000, Estimated: true,
 				CompletionTokens: 50, Duration: 2 * time.Second,
 			},
-			want: "context ~1k/8k (12%) · ~50 tok in 2s = 25 tok/s",
+			want: "context ~1k/8k[12%] · 25t/s",
 		},
 		{
 			name: "no window",
 			st:   Stats{ContextTokens: 950, CompletionTokens: 10, Duration: time.Second},
-			want: "context ~950 tokens · 10 tok in 1s = 10 tok/s",
+			want: "context ~950 tokens · 10t/s",
 		},
 		{
 			name: "context only",

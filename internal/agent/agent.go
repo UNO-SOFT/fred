@@ -82,7 +82,7 @@ func (s Stats) String() string {
 	parts := make([]string, 0, 3)
 	ctx := "~" + formatTokens(s.ContextTokens)
 	if s.Window > 0 {
-		parts = append(parts, fmt.Sprintf("context %s/%s (%d%%)",
+		parts = append(parts, fmt.Sprintf("ctx %s/%s(%d%%)",
 			ctx, formatTokens(s.Window), s.ContextTokens*100/s.Window))
 	} else {
 		parts = append(parts, "context "+ctx+" tokens")
@@ -90,24 +90,11 @@ func (s Stats) String() string {
 	if s.PromptTokens > 0 && !nearlyEqual(s.PromptTokens, s.ContextTokens) {
 		// The endpoint counted this request itself; show its figure when
 		// it disagrees with the estimate, so drift is visible.
-		parts = append(parts, "reported "+formatTokens(s.PromptTokens))
+		parts = append(parts, "["+formatTokens(s.PromptTokens)+"]")
 	}
-	speed := ""
-	if s.CompletionTokens > 0 {
-		approx := ""
-		if s.Estimated {
-			approx = "~"
-		}
-		speed = fmt.Sprintf("%s%d tok", approx, s.CompletionTokens)
-	}
-	if s.Duration > 0 {
-		if speed != "" {
-			speed += " in "
-		}
-		speed += formatDuration(s.Duration)
-	}
+	var speed string
 	if tps := s.TokensPerSecond(); tps > 0 {
-		speed += " = " + formatSpeed(tps) + " tok/s"
+		speed += " " + formatSpeed(tps) + " t/s"
 	}
 	if speed != "" {
 		parts = append(parts, speed)
