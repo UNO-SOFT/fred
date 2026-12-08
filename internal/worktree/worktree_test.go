@@ -26,7 +26,9 @@ func gitCmd(t *testing.T, dir string, args ...string) {
 	}
 }
 
-// newRepo creates a git repository with one commit and a tracked file.
+// newRepo creates a git repository with one commit and a tracked file. The
+// test runs inside it, so the default worktree directory (.fred/worktrees
+// relative to the CWD) stays in the temporary repo.
 func newRepo(t *testing.T) string {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -39,11 +41,11 @@ func newRepo(t *testing.T) string {
 	}
 	gitCmd(t, repo, "add", "README.md")
 	gitCmd(t, repo, "commit", "-q", "-m", "init")
+	t.Chdir(repo)
 	return repo
 }
 
 func TestSetupAndResume(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	repo := newRepo(t)
 
 	info, err := Setup(context.Background(), repo, "ses_test1", "")
@@ -56,7 +58,7 @@ func TestSetupAndResume(t *testing.T) {
 	if info.Session != "ses_test1" {
 		t.Errorf("session = %q", info.Session)
 	}
-	if !strings.HasSuffix(info.Path, filepath.Join("fred", "worktrees", "ses_test1")) {
+	if !strings.HasSuffix(info.Path, filepath.Join(".fred", "worktrees", "ses_test1")) {
 		t.Errorf("path = %q", info.Path)
 	}
 	if _, err := os.Stat(filepath.Join(info.Path, "README.md")); err != nil {
@@ -92,7 +94,6 @@ func TestSetupAndResume(t *testing.T) {
 }
 
 func TestSetupNotARepo(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	if _, err := Setup(context.Background(), t.TempDir(), "ses_x", ""); err == nil {
 		t.Error("a non-repository was accepted")
 	}
@@ -101,7 +102,6 @@ func TestSetupNotARepo(t *testing.T) {
 // A recorded worktree that was deleted is an error, not a silent new
 // worktree (which could hide lost work).
 func TestSetupMissingWorktree(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	repo := newRepo(t)
 	info, err := Setup(context.Background(), repo, "ses_gone", "")
 	if err != nil {

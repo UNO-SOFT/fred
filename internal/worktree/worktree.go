@@ -75,17 +75,10 @@ func Dirty(ctx context.Context, path string) (bool, error) {
 	return strings.TrimSpace(string(out)) != "", nil
 }
 
-// defaultDir returns the default worktree parent: the fred data directory
-// ($XDG_DATA_HOME/fred/worktrees, or ~/.local/share/fred/worktrees).
+// defaultDir returns the default worktree parent: .fred/worktrees under the
+// repository root (resolved by the caller against the repository).
 func defaultDir() string {
-	if d := os.Getenv("XDG_DATA_HOME"); d != "" {
-		return filepath.Join(d, "fred", "worktrees")
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return filepath.Join(".fred", "worktrees")
-	}
-	return filepath.Join(home, ".local", "share", "fred", "worktrees")
+	return filepath.Join(".fred", "worktrees")
 }
 
 // DefaultDir is the worktree parent directory used when no [worktree] dir

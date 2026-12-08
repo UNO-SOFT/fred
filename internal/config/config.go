@@ -71,8 +71,9 @@ type Config struct {
 }
 
 // WorktreeConfig controls per-session git worktrees. When enabled, a new or
-// resumed session runs in its own worktree under Dir (default: the fred data
-// directory); merging the branch back is left to the user.
+// resumed session runs in its own worktree under Dir (default:
+// .fred/worktrees in the repository); merging the branch back is left to
+// the user.
 type WorktreeConfig struct {
 	Dir     string `json:"dir"`
 	Enabled bool   `json:"enabled"`

@@ -246,8 +246,8 @@ time — and stops offering what stopped being useful.
 ### Session worktrees
 
 With `--worktree` (or `[worktree] enabled = true`) each session gets its own
-git worktree on branch `fred/<session-id>`, under
-`$XDG_DATA_HOME/fred/worktrees/<session-id>` by default. The worktree becomes
+git worktree on branch `fred/<session-id>`, under `.fred/worktrees/<session-id>`
+in the repository by default. The worktree becomes
 the working directory, so every tool and file path is isolated: parallel
 sessions cannot overwrite each other's work. Project memory stays with the
 main checkout and is shared by all its worktrees.
