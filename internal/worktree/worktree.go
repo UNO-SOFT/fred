@@ -5,7 +5,8 @@
 // Package worktree gives a session its own git worktree. Each session works
 // on a separate branch (fred/<session-id>) in a separate directory, so
 // parallel sessions cannot overwrite each other. Merging the branch back is
-// deliberately left to the user.
+// left to the user, either by hand or via "fred git merge" and "fred git
+// prune" (see the List and Dirty helpers below).
 package worktree
 
 import (
@@ -24,10 +25,71 @@ import (
 // BranchPrefix is prepended to the session id to form the worktree branch.
 const BranchPrefix = "fred/"
 
-// defaultDir returns the default worktree parent: the fred data directory.
-func defaultDir() (string, error) {
-	return filepath.Join(".fred", "worktrees"), nil
+// Entry is one session worktree found by List.
+type Entry struct {
+	Session string // the session id recorded in the sidecar
+	Path    string // absolute worktree path
 }
+
+// List returns the session worktrees recorded in baseDir (empty = the
+// default directory). Sidecar records whose worktree directory is gone are
+// skipped; the main worktree is never listed.
+func List(ctx context.Context, baseDir string) ([]Entry, error) {
+	if baseDir == "" {
+		baseDir = defaultDir()
+	}
+	ents, err := os.ReadDir(baseDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("worktree: read %s: %v", baseDir, err)
+	}
+	var out []Entry
+	for _, ent := range ents {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		sessionID := strings.TrimSuffix(name, ".json")
+		info, err := load(baseDir, sessionID)
+		if err != nil || info == nil {
+			continue // unreadable or corrupt record: not ours to prune
+		}
+		if fi, statErr := os.Stat(info.Path); statErr != nil || !fi.IsDir() {
+			continue
+		}
+		out = append(out, Entry{Session: sessionID, Path: info.Path})
+	}
+	return out, nil
+}
+
+// Dirty reports whether the worktree at path has uncommitted changes
+// (staged or unstaged, including untracked files).
+func Dirty(ctx context.Context, path string) (bool, error) {
+	out, err := exec.CommandContext(ctx, "git", "-C", path, "status", "--porcelain").Output()
+	if err != nil {
+		return false, fmt.Errorf("git status %s: %v", path, err)
+	}
+	return strings.TrimSpace(string(out)) != "", nil
+}
+
+// defaultDir returns the default worktree parent: the fred data directory
+// ($XDG_DATA_HOME/fred/worktrees, or ~/.local/share/fred/worktrees).
+func defaultDir() string {
+	if d := os.Getenv("XDG_DATA_HOME"); d != "" {
+		return filepath.Join(d, "fred", "worktrees")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return filepath.Join(".fred", "worktrees")
+	}
+	return filepath.Join(home, ".local", "share", "fred", "worktrees")
+}
+
+// DefaultDir is the worktree parent directory used when no [worktree] dir
+// is configured.
+func DefaultDir() string { return defaultDir() }
 
 // Setup prepares the worktree for sessionID. repoCwd is the directory fred
 // started in; baseDir is the parent for worktrees (empty = the fred data
@@ -38,10 +100,7 @@ func Setup(ctx context.Context, repoCwd, sessionID, baseDir string) (*config.Wor
 		return nil, fmt.Errorf("worktree: empty session id")
 	}
 	if baseDir == "" {
-		var err error
-		if baseDir, err = defaultDir(); err != nil {
-			return nil, err
-		}
+		baseDir = defaultDir()
 	}
 	baseDir, err := filepath.Abs(baseDir)
 	if err != nil {

@@ -15,6 +15,8 @@
 //	fred "prompt"           one-shot: run the prompt and exit
 //	fred -p "prompt"        one-shot (explicit)
 //	echo prompt | fred -p   one-shot, prompt from stdin
+//	fred git merge <id>     merge a session worktree branch into HEAD
+//	fred git prune          remove merged or empty session worktrees
 //
 // The hidden subcommand "fred __sandbox-run" is the sandboxed child entry
 // point; it is not for humans.
@@ -22,11 +24,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/UNO-SOFT/cli"
@@ -95,7 +101,55 @@ func newCommand() *cli.Command {
 		FlagConfigs: []cli.FlagConfig{
 			{Name: "p", Short: "p"},
 		},
-		Exec: Main,
+		SubCommands: []*cli.Command{gitCommand()},
+		Exec:        Main,
+	}
+}
+
+// gitCommand builds "fred git" and its sub-subcommands. Like the root it
+// keeps an Exec that handles the bare "fred git" case (the cli package only
+// runs Exec when no subcommand was given).
+func gitCommand() *cli.Command {
+	return &cli.Command{
+		Name:    "git",
+		Usage:   "fred git <command>",
+		Summary: "Manage session worktrees",
+		Description: "fred git manages the per-session git worktrees and their\n" +
+			"fred/<session-id> branches.",
+		SubCommands: []*cli.Command{
+			{
+				Name:    "merge",
+				Usage:   "fred git merge <session-id>",
+				Summary: "Merge a session's branch into the current branch",
+				Description: "Merge the fred/<session-id> branch of the session\n" +
+					"(or the branch fred/<session-id> itself) into the branch\n" +
+					"currently checked out in the main worktree. The session id\n" +
+					"may be given with or without the fred/ prefix.",
+				Flags: cli.FlagsFunc(func(f *flag.FlagSet) {
+					f.Bool("dry-run", false, "print the git command and exit")
+				}),
+				Exec: gitMerge,
+			},
+			{
+				Name:    "prune",
+				Usage:   "fred git prune",
+				Summary: "Remove merged or empty session worktrees and branches",
+				Description: "Remove session worktrees and their fred/<session-id>\n" +
+					"branches that are fully merged into the current branch or\n" +
+					"carry no commits of their own. Worktrees with unmerged work\n" +
+					"or uncommitted changes are kept.",
+				Flags: cli.FlagsFunc(func(f *flag.FlagSet) {
+					f.Bool("dry-run", false, "print what would be removed and exit")
+				}),
+				Exec: gitPrune,
+			},
+		},
+		Exec: func(ctx context.Context, s *cli.State) error {
+			if len(s.Args) == 0 {
+				return cli.UsageErrorf("subcommand required")
+			}
+			return cli.UsageErrorf("unknown command %q", s.Args[0])
+		},
 	}
 }
 
@@ -225,6 +279,201 @@ func Main(ctx context.Context, s *cli.State) error {
 	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	return oneShotRun(runCtx, a, s.Args)
+}
+
+// gitMerge implements "fred git merge <session-id>": it merges the
+// fred/<session-id> branch into the branch checked out in the main worktree.
+func gitMerge(ctx context.Context, s *cli.State) error {
+	if len(s.Args) != 1 {
+		return cli.UsageErrorf("usage: fred git merge <session-id>")
+	}
+	branch := sessionBranch(s.Args[0])
+	root, err := gitMainWorktree(ctx, s)
+	if err != nil {
+		return err
+	}
+	if _, err := gitRun(ctx, s, root, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); err != nil {
+		return fmt.Errorf("branch %s not found (is the session id right?): %v", branch, err)
+	}
+	args := []string{"merge", branch}
+	if s.GetFlag[bool]("dry-run") {
+		fmt.Fprintln(s.Stdout, strings.Join(args, " "))
+		return nil
+	}
+	if out, err := gitRun(ctx, s, root, args...); err != nil {
+		if out != "" {
+			fmt.Fprint(s.Stderr, out)
+		}
+		return fmt.Errorf("merge %s into the current branch: %v", branch, err)
+	}
+	fmt.Fprintf(s.Stdout, "merged %s into %s\n", branch, gitHeadName(ctx, root))
+	return nil
+}
+
+// gitPrune implements "fred git prune": it removes session worktrees and
+// their fred/<session-id> branches that are fully merged into the current
+// branch or carry no commits of their own.
+func gitPrune(ctx context.Context, s *cli.State) error {
+	if len(s.Args) != 0 {
+		return cli.UsageErrorf("usage: fred git prune")
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("determine working directory: %w", err)
+	}
+	cfg, err := config.Load(ctx, s.GetFlag(flagNameConfig), cwd)
+	if err != nil {
+		return err
+	}
+	root, err := gitMainWorktree(ctx, s)
+	if err != nil {
+		return err
+	}
+	dryRun := s.GetFlag[bool]("dry-run")
+
+	// The sidecar records live in the configured worktree directory (the
+	// same one fred's --worktree sessions use).
+	baseDir := cfg.Worktree.Dir
+	if baseDir == "" {
+		baseDir = worktree.DefaultDir()
+	} else {
+		if baseDir, err = filepath.Abs(baseDir); err != nil {
+			return fmt.Errorf("worktree dir: %w", err)
+		}
+	}
+	paths, err := worktree.List(ctx, baseDir)
+	if err != nil {
+		return err
+	}
+	head := gitHeadName(ctx, root)
+	var removed int
+	for _, p := range paths {
+		branch := worktree.BranchPrefix + p.Session
+		if _, err := gitRun(ctx, s, root, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); err != nil {
+			continue // branch already gone; nothing to prune here
+		}
+		empty, err := gitBranchEmpty(ctx, s, root, branch)
+		if err != nil {
+			fmt.Fprintf(s.Stderr, "fred: %s: %v\n", p.Session, err)
+			continue
+		}
+		// A worktree with uncommitted changes is never pruned; git would
+		// refuse the removal anyway, but skipping keeps the report honest.
+		dirty, err := worktree.Dirty(ctx, p.Path)
+		if err != nil {
+			fmt.Fprintf(s.Stderr, "fred: %s: %v\n", p.Session, err)
+			continue
+		}
+		if dirty {
+			continue
+		}
+		merged, err := gitBranchMerged(ctx, s, root, branch)
+		if err != nil {
+			fmt.Fprintf(s.Stderr, "fred: %s: %v\n", p.Session, err)
+			continue
+		}
+		if !merged && !empty {
+			continue // unmerged work: keep it
+		}
+		reason := ""
+		if merged {
+			reason = "merged into " + head
+		} else if empty {
+			reason = "no commits of its own"
+		}
+		if dryRun {
+			fmt.Fprintf(s.Stdout, "would remove worktree %s and branch %s (%s)\n", p.Path, branch, reason)
+			removed++
+			continue
+		}
+		if _, err := gitRun(ctx, s, root, "worktree", "remove", p.Path); err != nil {
+			fmt.Fprintf(s.Stderr, "fred: remove worktree %s: %v\n", p.Session, err)
+			continue
+		}
+		if _, err := gitRun(ctx, s, root, "branch", "-D", branch); err != nil {
+			fmt.Fprintf(s.Stderr, "fred: delete branch %s: %v\n", branch, err)
+			continue
+		}
+		// The session record is stale now that the worktree and branch are
+		// gone; drop it so a later List does not trip over it.
+		if err := os.Remove(filepath.Join(baseDir, p.Session+".json")); err != nil &&
+			!errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(s.Stderr, "fred: remove record %s.json: %v\n", p.Session, err)
+		}
+		fmt.Fprintf(s.Stdout, "removed worktree %s and branch %s (%s)\n", p.Session, branch, reason)
+		removed++
+	}
+	if removed == 0 {
+		fmt.Fprintln(s.Stdout, "nothing to prune")
+	}
+	return nil
+}
+
+// gitMainWorktree returns the top level of the repository fred runs in. The
+// git subcommands work on the repository's main worktree, not on a session
+// worktree.
+func gitMainWorktree(ctx context.Context, s *cli.State) (string, error) {
+	root, err := gitRun(ctx, s, ".", "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", fmt.Errorf("fred git: not in a git repository: %v", err)
+	}
+	return root, nil
+}
+
+// gitRun runs git in dir with the given arguments and returns its trimmed
+// stdout. A nil state uses os.Stderr for git's own output on failure.
+func gitRun(ctx context.Context, s *cli.State, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	var stderr io.Writer = io.Discard
+	if s != nil {
+		stderr = s.Stderr
+	}
+	cmd.Stderr = stderr
+	out, err := cmd.Output()
+	return strings.TrimSpace(string(out)), err
+}
+
+// sessionBranch maps a session id (with or without the fred/ prefix) to its
+// branch name.
+func sessionBranch(id string) string {
+	id = strings.TrimPrefix(strings.TrimSpace(id), worktree.BranchPrefix)
+	return worktree.BranchPrefix + id
+}
+
+// gitHeadName returns the branch checked out at dir, or HEAD when detached.
+func gitHeadName(ctx context.Context, dir string) string {
+	name, err := gitRun(ctx, nil, dir, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if err != nil || name == "" {
+		return "HEAD"
+	}
+	return name
+}
+
+// gitBranchMerged reports whether branch is an ancestor of HEAD, i.e. all of
+// its commits are already in the current branch.
+func gitBranchMerged(ctx context.Context, s *cli.State, dir, branch string) (bool, error) {
+	_, err := gitRun(ctx, s, dir, "merge-base", "--is-ancestor", branch, "HEAD")
+	if err == nil {
+		return true, nil
+	}
+	if ee, ok := errors.AsType[*exec.ExitError](err); ok && ee.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, fmt.Errorf("git merge-base: %v", err)
+}
+
+// gitBranchEmpty reports whether branch has no commits that are not already
+// in HEAD (a fresh worktree that never committed).
+func gitBranchEmpty(ctx context.Context, s *cli.State, dir, branch string) (bool, error) {
+	out, err := gitRun(ctx, s, dir, "rev-list", "--count", "HEAD.."+branch)
+	if err != nil {
+		return false, err
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil {
+		return false, fmt.Errorf("git rev-list: %v", err)
+	}
+	return n == 0, nil
 }
 
 // autoRoute builds the per-turn model chooser for the autorouter. The
