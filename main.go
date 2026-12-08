@@ -29,6 +29,7 @@ import (
 	"os/signal"
 	"strings"
 
+	"github.com/UNO-SOFT/cli"
 	"github.com/UNO-SOFT/fred/internal/agent"
 	"github.com/UNO-SOFT/fred/internal/config"
 	"github.com/UNO-SOFT/fred/internal/markdown"
@@ -45,6 +46,17 @@ import (
 // client's advertised version).
 const version = "0.1.0"
 
+// Typed flag names for cli.State.GetFlag.
+var (
+	flagNameConfig   = cli.FlagName[string]("config")
+	flagNameProvider = cli.FlagName[string]("provider")
+	flagNameOneShot  = cli.FlagName[bool]("p")
+	flagNamePrint    = cli.FlagName[bool]("print")
+	flagNameResume   = cli.FlagName[string]("resume")
+	flagNameWorktree = cli.FlagName[bool]("worktree")
+	flagNameVersion  = cli.FlagName[bool]("version")
+)
+
 func main() {
 	// The sandboxed child dispatch happens first and alone: the child is
 	// the Landlock entry point for tool calls and must not touch config,
@@ -52,43 +64,62 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "__sandbox-run" {
 		os.Exit(sandbox.RunChild())
 	}
-	if err := Main(); err != nil {
+	root := newCommand()
+	if err := cli.ParseAndRun(context.Background(), root, os.Args[1:], nil); err != nil {
 		fmt.Fprintf(os.Stderr, "fred: %+v\n", err)
 		os.Exit(1)
 	}
 }
 
-func Main() error {
+// newCommand builds the fred root command with its flags and exec
+// function. It is split out of Main so the parsing setup stays small.
+func newCommand() *cli.Command {
+	return &cli.Command{
+		Name:    "fred",
+		Usage:   "fred [flags] [prompt...]",
+		Summary: "Sandboxed terminal coding agent",
+		Description: "fred " + version + " — sandboxed terminal coding agent.\n" +
+			"Run a one-shot prompt with: fred -p \"prompt\" or: echo prompt | fred -p.\n\n" +
+			"Config precedence: --config file > ./.fred.toml > ~/.config/fred/config.toml (TOML only).\n" +
+			"Sessions are stored under ~/.local/share/fred/sessions (or $XDG_DATA_HOME).",
+		Flags: cli.FlagsFunc(func(f *flag.FlagSet) {
+			f.String("config", "", "explicit TOML config file (highest precedence)")
+			f.String("provider", "", "name of the provider to use (default: [providers.X] with default=true)")
+			f.Bool("p", false, "one-shot: run the prompt (args or stdin) and exit")
+			f.Bool("print", false, "same as -p")
+			f.String("resume", "", "resume the session with this id")
+			f.Bool("worktree", false, "run this session in its own git worktree")
+			f.Bool("version", false, "print the version and exit")
+		}),
+		// -p is a single-letter flag, registered as a short alias.
+		FlagConfigs: []cli.FlagConfig{
+			{Name: "p", Short: "p"},
+		},
+		Exec: Main,
+	}
+}
+
+// Main runs one fred session: it parses the already-parsed flags from the
+// cli state, loads the config, sets up the session and provider, then runs
+// either the interactive TUI or a single one-shot turn.
+func Main(ctx context.Context, s *cli.State) error {
 	// The session context is deliberately NOT wired to Ctrl-C: an
 	// interrupted turn must not poison the rest of the session. The TUI
 	// cancels individual turns on SIGINT and keeps prompting; the one-shot
 	// run below installs its own SIGINT handling.
-	ctx := context.Background()
-
-	// Parse flags and load the config before restricting: the model and MCP
-	// endpoint ports must be known before Landlock becomes sticky.
-	flags := flag.NewFlagSet("fred", flag.ContinueOnError)
-	flags.SetOutput(os.Stderr)
-	configPath := flags.String("config", "", "explicit TOML config file (highest precedence)")
-	providerName := flags.String("provider", "", "name of the provider to use (see [providers.<name>] in the config)")
-	oneShot := flags.Bool("p", false, "one-shot: run the prompt (args or stdin) and exit")
-	oneShotAlias := flags.Bool("print", false, "same as -p")
-	resumeID := flags.String("resume", "", "resume the session with this id")
-	worktreeFlag := flags.Bool("worktree", false, "run this session in its own git worktree")
-	showVersion := flags.Bool("version", false, "print the version and exit")
-	flags.Usage = usage
-	if err := flags.Parse(os.Args[1:]); err != nil {
-		return err
-	}
-	if *showVersion {
-		fmt.Println("fred", version)
+	//
+	// The flags are parsed by cli before this runs; the config loads before
+	// the sandbox lock, because the model and MCP endpoint ports must be
+	// known before Landlock becomes sticky.
+	if s.GetFlag(flagNameVersion) {
+		fmt.Fprintln(s.Stdout, "fred", version)
 		return nil
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return fmt.Errorf("determine working directory: %w", err)
 	}
-	cfg, err := config.Load(ctx, *configPath, cwd)
+	cfg, err := config.Load(ctx, s.GetFlag(flagNameConfig), cwd)
 	if err != nil {
 		return err
 	}
@@ -96,7 +127,7 @@ func Main() error {
 	if err != nil {
 		return err
 	}
-	se, err := openSession(store, cfg.DefaultProviderModel(), *resumeID)
+	se, err := openSession(store, cfg.DefaultProviderModel(), s.GetFlag(flagNameResume))
 	if err != nil {
 		return err
 	}
@@ -105,7 +136,7 @@ func Main() error {
 	// sandbox lock (git runs unsandboxed) and becomes the working directory,
 	// so every tool and the system prompt see the isolated checkout.
 	projectRoot := cwd // project memory stays with the main checkout
-	useWorktree := *worktreeFlag || cfg.Worktree.Enabled
+	useWorktree := s.GetFlag(flagNameWorktree) || cfg.Worktree.Enabled
 	var wt *config.WorktreeInfo
 	if useWorktree {
 		wt, err = worktree.Setup(ctx, cwd, se.ID, cfg.Worktree.Dir)
@@ -125,7 +156,7 @@ func Main() error {
 		return fmt.Errorf("lock master process: %w", err)
 	}
 
-	res, err := cfg.Resolve(ctx, cwd, *providerName)
+	res, err := cfg.Resolve(ctx, cwd, s.GetFlag(flagNameProvider))
 	if err != nil {
 		return fmt.Errorf("resolve: %w", err)
 	}
@@ -156,7 +187,7 @@ func Main() error {
 	}
 
 	tty := isTTY(os.Stdin)
-	oneShotMode := *oneShot || *oneShotAlias || len(flags.Args()) > 0 || !tty
+	oneShotMode := s.GetFlag(flagNameOneShot) || s.GetFlag(flagNamePrint) || len(s.Args) > 0 || !tty
 
 	if !oneShotMode {
 		ui := tui.New(store, res, os.Stdout, true, warnings...)
@@ -193,7 +224,7 @@ func Main() error {
 	}
 	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
-	return oneShotRun(runCtx, a, flags.Args())
+	return oneShotRun(runCtx, a, s.Args)
 }
 
 // autoRoute builds the per-turn model chooser for the autorouter. The
@@ -278,28 +309,6 @@ func providerConfig(res *config.Resolved) config.ProviderConfig {
 		pc.APIKey = res.APIKey
 	}
 	return pc
-}
-
-// usage prints the help text.
-func usage() {
-	fmt.Fprint(os.Stderr, `fred `+version+` — sandboxed terminal coding agent
-
-Usage:
-  fred [flags] [prompt...]
-  echo prompt | fred -p
-
-Flags:
-`+"  "+flagDefaultLine("config", "TOML config file (highest precedence)")+"\n"+
-		"  "+flagDefaultLine("provider", "name of the provider to use (default: [providers.X] with default=true)")+"\n"+
-		"  "+flagDefaultLine("p, -print", "one-shot: run the prompt (args or stdin) and exit")+"\n"+
-		"  "+flagDefaultLine("resume", "resume the session with this id")+"\n"+
-		"  "+flagDefaultLine("worktree", "run this session in its own git worktree")+"\n"+
-		"  "+flagDefaultLine("version", "print the version and exit")+"\n\n"+
-		"Config precedence: --config file > ./.fred.toml > ~/.config/fred/config.toml (TOML only).\nSessions are stored under ~/.local/share/fred/sessions (or $XDG_DATA_HOME).")
-}
-
-func flagDefaultLine(name, desc string) string {
-	return fmt.Sprintf("%-14s %s", name, desc)
 }
 
 // isTTY reports whether f is a character device (an interactive terminal).

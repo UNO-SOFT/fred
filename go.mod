@@ -3,6 +3,7 @@ module github.com/UNO-SOFT/fred
 go 1.27.0
 
 require (
+	github.com/UNO-SOFT/cli v0.0.0-20261012150915-f7b2ef801faf
 	github.com/adrg/xdg v0.5.3
 	github.com/chzyer/readline v1.5.1
 	github.com/landlock-lsm/go-landlock v0.11.2
