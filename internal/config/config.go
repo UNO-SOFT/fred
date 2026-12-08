@@ -535,14 +535,22 @@ func resolve(ctx context.Context, cfg *Config, cwd, providerName string) (*Resol
 	}
 
 	home, _ := os.UserHomeDir()
-	read := append(append([]string(nil), GoRuntimeDirs...), cfg.Sandbox.ReadRoots...)
+	// The default root ("." = the working directory, which in a worktree
+	// session is the worktree) applies when the user configured none. The
+	// Go toolchain dirs are always granted on top, so they must not decide
+	// whether the default kicks in: RunMaster fills them before Resolve
+	// runs, and letting them shadow the default would leave the working
+	// directory without any read/write grant.
+	read := append([]string(nil), cfg.Sandbox.ReadRoots...)
 	if len(read) == 0 {
 		read = []string{"."}
 	}
-	write := append(append([]string(nil), GoCacheDirs...), cfg.Sandbox.WriteRoots...)
+	read = append(read, GoRuntimeDirs...)
+	write := append([]string(nil), cfg.Sandbox.WriteRoots...)
 	if len(write) == 0 {
 		write = []string{"."}
 	}
+	write = append(write, GoCacheDirs...)
 
 	// Runtime directories that any sandboxed child needs to read.
 	runtime := append(append([]string(nil), RuntimeDirs...), GoRuntimeDirs...)

@@ -369,3 +369,47 @@ func TestExplicitConfig(t *testing.T) {
 		t.Errorf("source = %q, want explicit --config", res.ProviderSource)
 	}
 }
+
+// TestResolve_GoDirsDoNotShadowDefaultRoots is the regression test for the
+// File tool being unable to write in the session worktree: RunMaster fills
+// GoCacheDirs before Resolve runs, and when those dirs decided whether the
+// default root applies, the working directory (the worktree in a worktree
+// session) silently lost its read and write grant.
+func TestResolve_GoDirsDoNotShadowDefaultRoots(t *testing.T) {
+	writeUserCfg(t, "")
+	cwd := t.TempDir()
+	writeProjectCfg(t, cwd, `
+[providers.local]
+kind = "openai"
+model = "llama3"
+base_url = "http://localhost:11434/v1"
+api_key = "local-key"
+`)
+
+	origCache, origRuntime := GoCacheDirs, GoRuntimeDirs
+	GoCacheDirs = []string{filepath.Join(t.TempDir(), "gocache")}
+	GoRuntimeDirs = []string{filepath.Join(t.TempDir(), "goroot")}
+	defer func() { GoCacheDirs, GoRuntimeDirs = origCache, origRuntime }()
+
+	res := resolveCfg(t, "", cwd, "")
+	has := func(list []string, p string) bool {
+		for _, d := range list {
+			if d == p {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(res.WriteRoots, cwd) {
+		t.Errorf("WriteRoots = %v, want it to contain the working directory %q", res.WriteRoots, cwd)
+	}
+	if !has(res.ReadRoots, cwd) {
+		t.Errorf("ReadRoots = %v, want it to contain the working directory %q", res.ReadRoots, cwd)
+	}
+	if !has(res.WriteRoots, GoCacheDirs[0]) {
+		t.Errorf("WriteRoots = %v, want the Go cache dirs granted on top", res.WriteRoots)
+	}
+	if !has(res.ReadRoots, GoRuntimeDirs[0]) {
+		t.Errorf("ReadRoots = %v, want the Go runtime dirs granted on top", res.ReadRoots)
+	}
+}

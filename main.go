@@ -59,10 +59,11 @@ func main() {
 }
 
 func Main() error {
-	// Ctrl-C cancels the current turn (the sandboxed child is killed with
-	// it); the loop then exits.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
+	// The session context is deliberately NOT wired to Ctrl-C: an
+	// interrupted turn must not poison the rest of the session. The TUI
+	// cancels individual turns on SIGINT and keeps prompting; the one-shot
+	// run below installs its own SIGINT handling.
+	ctx := context.Background()
 
 	// Parse flags and load the config before restricting: the model and MCP
 	// endpoint ports must be known before Landlock becomes sticky.
@@ -183,13 +184,16 @@ func Main() error {
 		return nil
 	}
 
-	// One-shot: run the single turn and exit.
+	// One-shot: run the single turn and exit. Here Ctrl-C cancels the run
+	// (the sandboxed child is killed with it) and fred exits.
 	a := agent.New(prov, reg, se, res)
 	a.SetMemory(mem)
 	if cfg.Autorouter.Enabled {
 		a.SetRouter(autoRoute(res, cfg.Autorouter))
 	}
-	return oneShotRun(ctx, a, flags.Args())
+	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+	return oneShotRun(runCtx, a, flags.Args())
 }
 
 // autoRoute builds the per-turn model chooser for the autorouter. The

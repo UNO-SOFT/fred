@@ -21,9 +21,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/chzyer/readline"
 
@@ -64,6 +66,11 @@ type UI struct {
 	compact  func(context.Context, string) (string, error)
 	warnings []string
 	tty      bool
+	// turnMu guards turnCancel, the cancel function of the turn in flight.
+	// Ctrl-C (routed by watchInterrupt) cancels only that turn, never the
+	// session: the next prompt starts a fresh one.
+	turnMu     sync.Mutex
+	turnCancel context.CancelFunc
 }
 
 // New returns a UI reading from stdin and writing to out. warnings (e.g. an
@@ -148,11 +155,14 @@ func (u *UI) SetCompactor(fn func(context.Context, string) (string, error)) {
 }
 
 // Run starts the interactive loop under ctx; it returns on /exit, /quit or
-// EOF (piped stdin).
+// EOF (piped stdin). Ctrl-C cancels the turn in flight only — the loop keeps
+// accepting prompts and every new prompt starts a fresh turn.
 func (u *UI) Run(ctx context.Context) {
 	if u.rl != nil {
 		defer u.rl.Close()
 	}
+	stopInterrupt := u.watchInterrupt()
+	defer stopInterrupt()
 	u.banner()
 	for {
 		line, ok := u.read()
@@ -166,6 +176,41 @@ func (u *UI) Run(ctx context.Context) {
 		if u.runLine(ctx, line) {
 			return
 		}
+	}
+}
+
+// watchInterrupt routes SIGINT to the running turn for as long as the loop
+// runs, and returns the stop function. Registering a handler matters even
+// when no turn is running: without one the default action of SIGINT would
+// kill fred, while with one a stray Ctrl-C at the prompt is simply dropped.
+func (u *UI) watchInterrupt() func() {
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-sig:
+				u.interrupt()
+			case <-done:
+				return
+			}
+		}
+	}()
+	return func() {
+		signal.Stop(sig)
+		close(done)
+	}
+}
+
+// interrupt cancels the turn in flight, if any. It is the route for Ctrl-C
+// (and for tests, which call it directly instead of raising a signal).
+func (u *UI) interrupt() {
+	u.turnMu.Lock()
+	cancel := u.turnCancel
+	u.turnMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 
@@ -255,13 +300,26 @@ func defaultShell(cmd string) error {
 	return nil
 }
 
-// turn runs one agent turn and prints progress and the answer.
+// turn runs one agent turn and prints progress and the answer. The turn gets
+// its own cancellable context: Ctrl-C cancels this turn only (the sandboxed
+// children are killed with it), and the next prompt starts a fresh one.
 func (u *UI) turn(ctx context.Context, input string) {
+	turnCtx, cancel := context.WithCancel(ctx)
+	u.turnMu.Lock()
+	u.turnCancel = cancel
+	u.turnMu.Unlock()
+	defer func() {
+		u.turnMu.Lock()
+		u.turnCancel = nil
+		u.turnMu.Unlock()
+		cancel()
+	}()
+
 	u.agent.OnEvents(u.eventLine)
-	out, err := u.agent.Run(ctx, input)
+	out, err := u.agent.Run(turnCtx, input)
 	u.agent.OnEvents(nil)
 	if err != nil {
-		if ctx.Err() != nil {
+		if turnCtx.Err() != nil {
 			fmt.Fprintln(u.out, "  (interrupted)")
 		} else {
 			fmt.Fprintf(u.out, "  error: %v\n", err)

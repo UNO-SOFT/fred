@@ -295,9 +295,16 @@ func (r *Runner) SpawnCmd(ctx context.Context, pol Policy, act Action) (*exec.Cm
 // runtime may need.
 func (r *Runner) FilePolicy(write bool) Policy {
 	if write {
+		// The file tool is os.Root-anchored at the working directory, so it
+		// physically cannot touch anything outside it: the anchor is always
+		// part of the writable surface, whatever write_roots says. Without
+		// this the tool would be dead on arrival under an explicit
+		// write_roots that does not list the working directory.
+		rw := append([]string{}, r.res.WriteRoots...)
+		rw = append(rw, r.res.Cwd)
 		return Policy{
 			RODirs: append([]string{}, r.res.RuntimeRead...),
-			RWDirs: append([]string{}, r.res.WriteRoots...),
+			RWDirs: rw,
 		}
 	}
 	ro := append([]string{}, r.res.RuntimeRead...)

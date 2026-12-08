@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/UNO-SOFT/fred/internal/agent"
@@ -654,5 +655,74 @@ func TestMarkdown_CommandUsage(t *testing.T) {
 	u.command(context.Background(), "/md")
 	if !strings.Contains(out.String(), "usage") {
 		t.Errorf("output = %q, want usage", out.String())
+	}
+}
+
+// blockProv blocks in Complete until the turn context is done: it stands in
+// for a long-running model call that the user interrupts with Ctrl-C.
+type blockProv struct {
+	started chan struct{}
+	once    sync.Once
+}
+
+func (p *blockProv) Complete(ctx context.Context, _ string, _ provider.Request) (provider.Response, error) {
+	p.once.Do(func() { close(p.started) })
+	<-ctx.Done()
+	return provider.Response{}, ctx.Err()
+}
+
+func (p *blockProv) Models(context.Context) ([]provider.ModelInfo, error) {
+	return nil, errors.New("blockProv: no models")
+}
+
+func (p *blockProv) Name() string { return "block" }
+
+// TestTurn_InterruptCancelsOnlyTheTurn verifies the fix for Ctrl-C killing
+// the whole session: an interrupted turn reports "(interrupted)", the
+// session context stays alive, and a subsequent turn runs normally.
+func TestTurn_InterruptCancelsOnlyTheTurn(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	res, err := config.LoadWithProvider(context.Background(), "", t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	store, err := session.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("session.NewStore: %v", err)
+	}
+	se, err := store.Create("test-model")
+	if err != nil {
+		t.Fatalf("store.Create: %v", err)
+	}
+
+	var out strings.Builder
+	u := New(store, res, &out, false)
+	bp := &blockProv{started: make(chan struct{})}
+	a := agent.New(bp, tools.NewRegistry(), se, res)
+	u.SetAgent(a)
+
+	ctx := context.Background()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		u.turn(ctx, "hang please")
+	}()
+
+	<-bp.started  // the turn is in flight
+	u.interrupt() // Ctrl-C: cancels the turn in flight, not the session
+	<-done
+
+	if got := out.String(); !strings.Contains(got, "(interrupted)") {
+		t.Errorf("output = %q, want the interrupt notice", got)
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("session context canceled by the interrupt: %v", err)
+	}
+
+	// A new prompt after the interrupted turn must start a fresh turn.
+	a.SetProvider(&fakeProv{resps: []provider.Response{{Content: "ok"}}})
+	u.turn(ctx, "try again")
+	if got := out.String(); !strings.Contains(got, "ok") {
+		t.Errorf("second turn output = %q, want a fresh answer", got)
 	}
 }
