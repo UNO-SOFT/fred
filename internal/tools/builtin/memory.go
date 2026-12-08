@@ -95,6 +95,13 @@ func (t *memorySearchTool) Run(ctx context.Context, args string) (string, error)
 	if err != nil {
 		return "", err
 	}
+	// Reading a fragment is the strongest positive signal memory has, so a
+	// result the model is handed counts as a use.
+	for _, f := range fs {
+		if f.Scope != "" {
+			_, _ = t.d.Memory.Access(f.Scope, f.ID)
+		}
+	}
 	return memory.FormatFull(fs), nil
 }
 
@@ -124,6 +131,9 @@ func (t *memoryReadTool) Run(ctx context.Context, args string) (string, error) {
 	f, err := t.d.Memory.Get(scope, in.ID)
 	if err != nil {
 		return "", err
+	}
+	if f.Scope != "" {
+		_, _ = t.d.Memory.Access(f.Scope, in.ID)
 	}
 	rels, err := t.d.Memory.Relations(scope, in.ID)
 	if err != nil {
@@ -219,4 +229,41 @@ func (t *memoryPracticeTool) Run(ctx context.Context, args string) (string, erro
 	}
 	return fmt.Sprintf("recorded use of %s (uses=%d successes=%d failures=%d)",
 		f.ID, f.Uses, f.Successes, f.Failures), nil
+}
+
+// memoryFeedbackTool records an explicit verdict on a fragment: it was right
+// or it was wrong. This is how a stale memory loses ground without anyone
+// having to delete it.
+type memoryFeedbackTool struct{ d *Deps }
+
+func (t *memoryFeedbackTool) Spec() provider.ToolSpec {
+	return provider.ToolSpec{
+		Name:        "memory_feedback",
+		Description: "Record a verdict on one memory fragment: useful=true when it turned out correct and helped, useful=false when it was wrong, stale or misleading. Negative feedback lowers its confidence so it stops being offered.",
+		Parameters:  `{"type":"object","properties":{"id":{"type":"string"},"useful":{"type":"boolean"},"scope":{"type":"string","enum":["all","global","project"],"description":"default all"}},"required":["id","useful"]}`,
+	}
+}
+
+func (t *memoryFeedbackTool) Run(ctx context.Context, args string) (string, error) {
+	if t.d.Memory == nil {
+		return "", fmt.Errorf("memory_feedback: memory is not available")
+	}
+	var in struct {
+		ID     string `json:"id"`
+		Useful bool   `json:"useful"`
+		Scope  string `json:"scope"`
+	}
+	if err := tools.ParseArgs(args, &in); err != nil {
+		return "", err
+	}
+	f, err := t.d.Memory.Feedback(parseScope(in.Scope), in.ID, in.Useful)
+	if err != nil {
+		return "", err
+	}
+	verdict := "useful"
+	if !in.Useful {
+		verdict = "not useful"
+	}
+	return fmt.Sprintf("%s %s: %s (confidence %.2f, %s)", f.ID, verdict, f.Title,
+		f.Confidence, memory.ConfidenceBand(f.Confidence)), nil
 }

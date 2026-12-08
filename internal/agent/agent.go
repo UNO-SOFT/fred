@@ -204,8 +204,14 @@ func (a *Agent) Tools() []tools.Tool { return a.reg.List() }
 // Session returns the backing session.
 func (a *Agent) Session() *session.Session { return a.se }
 
-// SetMemory wires the durable memory store (nil disables /memory).
-func (a *Agent) SetMemory(m *memory.Store) { a.memory = m }
+// SetMemory wires the durable memory store (nil disables /memory). It also
+// applies the configured decay model, so ageing follows the user's config.
+func (a *Agent) SetMemory(m *memory.Store) {
+	a.memory = m
+	if m != nil {
+		m.SetDecayModel(memory.DecayModel(a.res.Cfg.Memory.Decay))
+	}
+}
 
 // Memory reports the durable memory store, or nil.
 func (a *Agent) Memory() *memory.Store { return a.memory }
@@ -421,7 +427,7 @@ func (a *Agent) ContextStats() (tokens, window int) {
 // contextTokens estimates the tokens of the system prompt, the persisted
 // messages and the tool specs sent with every request.
 func (a *Agent) contextTokens() int {
-	n := estimateTokens(SystemPrompt(a.res))
+	n := estimateTokens(a.prompt())
 	for _, m := range a.se.Messages() {
 		n += messageTokens(m)
 	}
@@ -479,14 +485,21 @@ func messageTokens(m provider.Message) int {
 	return n
 }
 
-// messages returns the request context: the system prompt first (never
-// persisted; regenerated so config changes are always reflected), then the
-// session's persisted messages.
-func (a *Agent) messages() []provider.Message {
-	prompt := a.sysPrompt
-	if prompt == "" {
-		prompt = SystemPrompt(a.res)
+// prompt is the system message for this turn: an explicit override when one
+// was given (a subagent role), otherwise the config prompt plus the durable
+// memory block.
+func (a *Agent) prompt() string {
+	if a.sysPrompt != "" {
+		return a.sysPrompt
 	}
+	return SystemPromptWithMemory(a.res, a.memory)
+}
+
+// messages returns the request context: the system prompt first (never
+// persisted; regenerated so config changes and newly saved memory are always
+// reflected), then the session's persisted messages.
+func (a *Agent) messages() []provider.Message {
+	prompt := a.prompt()
 	out := make([]provider.Message, 0, len(a.se.Messages())+1)
 	out = append(out, provider.Message{Role: provider.RoleSystem, Content: prompt})
 	out = append(out, a.se.Messages()...)

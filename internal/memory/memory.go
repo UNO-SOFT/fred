@@ -67,6 +67,50 @@ type Fragment struct {
 	Uses      int      `json:"uses,omitempty"`
 	Successes int      `json:"successes,omitempty"`
 	Failures  int      `json:"failures,omitempty"`
+
+	// Confidence is how much the fragment is trusted, in [0, 1]; it starts
+	// at DefaultConfidence and moves with use (see scoring.go). Fragments
+	// written before confidence existed decode to 0 and are floored on load.
+	Confidence float64 `json:"confidence,omitempty"`
+	// Accessed counts explicit reads. It is lifetime statistics, never
+	// reset: what shields a fragment from decay is LastAccessed.
+	Accessed int `json:"accessed,omitempty"`
+	// Impressions counts injections in which the fragment was offered to
+	// the model. It is kept apart from Accessed on purpose: being shown is
+	// not the same as being used.
+	Impressions int `json:"impressions,omitempty"`
+	// LastAccessed is the last time the fragment was read or decayed. It is
+	// the anchor of the decay window.
+	LastAccessed time.Time `json:"last_accessed,omitempty"`
+	// DecayedAt is the instant the stored Confidence was decayed to, so a
+	// lazy decay never applies the same elapsed time twice.
+	DecayedAt time.Time `json:"decayed_at,omitempty"`
+}
+
+// normalized returns a copy with the evolution fields filled in for fragments
+// that predate them (or that were built in code): a missing confidence is the
+// default one, and a fragment that was never touched decays from creation.
+func (f Fragment) normalized() Fragment {
+	if f.Confidence <= 0 {
+		f.Confidence = DefaultConfidence
+	}
+	f.Confidence = clamp01(f.Confidence)
+	if f.Created.IsZero() {
+		f.Created = time.Now()
+	}
+	if f.Updated.IsZero() {
+		f.Updated = f.Created
+	}
+	// The decay clock starts at creation: a fragment written before the
+	// evolution fields existed must not be charged for the whole time since
+	// it was first saved.
+	if f.DecayedAt.IsZero() {
+		f.DecayedAt = f.Created
+	}
+	if f.LastAccessed.IsZero() {
+		f.LastAccessed = f.Created
+	}
+	return f
 }
 
 // Relation links two fragments ("supports", "contradicts", "supersedes" or
@@ -86,7 +130,14 @@ type file struct {
 type Store struct {
 	globalPath  string
 	projectPath string
+	// decay selects how unaccessed fragments lose confidence ("" = linear).
+	decay DecayModel
 }
+
+// SetDecayModel chooses the decay model for subsequent Decay calls and for
+// the confidence an unaccessed fragment retains. An empty model means
+// DecayLinear.
+func (s *Store) SetDecayModel(m DecayModel) { s.decay = m }
 
 // NewStore builds the default store for cwd: the global file under
 // $XDG_DATA_HOME/fred (or ~/.local/share/fred) and the project file under
@@ -149,6 +200,35 @@ func scopes(scope Scope) ([]Scope, error) {
 }
 
 func (s *Store) load(scope Scope) (*file, error) {
+	f, err := s.loadRaw(scope)
+	if err != nil {
+		return nil, err
+	}
+	// Reading ages memory: apply the decay model up to now and, when it
+	// moved something, persist it. Decay is lazy and wall-clock based, so
+	// there is no timer and no background sweep to get wrong.
+	now := time.Now().UTC()
+	dirty := false
+	for i := range f.Fragments {
+		before := f.Fragments[i]
+		c, at := Decay(before, s.decay, now)
+		f.Fragments[i].Confidence, f.Fragments[i].DecayedAt = c, at
+		// Only a real change marks the file dirty, so reading memory does not
+		// rewrite it on every call.
+		if c != before.Confidence || !at.Equal(before.DecayedAt) {
+			dirty = true
+		}
+	}
+	if dirty {
+		if err := s.save(scope, f); err != nil {
+			return nil, err
+		}
+	}
+	return f, nil
+}
+
+// loadRaw reads and normalizes one scope without decaying it.
+func (s *Store) loadRaw(scope Scope) (*file, error) {
 	p, err := s.path(scope)
 	if err != nil {
 		return nil, err
@@ -166,8 +246,46 @@ func (s *Store) load(scope Scope) (*file, error) {
 	}
 	for i := range f.Fragments {
 		f.Fragments[i].Scope = scope
+		f.Fragments[i] = f.Fragments[i].normalized()
 	}
 	return &f, nil
+}
+
+// mutate loads one scope, applies fn to it and writes it back. Every write
+// path goes through here so the load-modify-save sequence stays in one place.
+// The fragment set is handed to fn undecayed and written back as it is, so a
+// write never silently ages (or revives) the rest of the corpus.
+func (s *Store) mutate(scope Scope, fn func(*file) error) error {
+	fl, err := s.load(scope)
+	if err != nil {
+		return err
+	}
+	if err := fn(fl); err != nil {
+		return err
+	}
+	return s.save(scope, fl)
+}
+
+// update rewrites every fragment with the given id, in the given scope or in
+// both when the scope is All.
+func (s *Store) update(scope Scope, id string, fn func(*Fragment)) error {
+	scopes, err := scopes(scope)
+	if err != nil {
+		return err
+	}
+	for _, sc := range scopes {
+		if err := s.mutate(sc, func(fl *file) error {
+			for i := range fl.Fragments {
+				if fl.Fragments[i].ID == id {
+					fn(&fl.Fragments[i])
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) save(scope Scope, f *file) error {
@@ -213,6 +331,7 @@ func (s *Store) Add(scope Scope, f Fragment) (Fragment, error) {
 		return Fragment{}, fmt.Errorf("memory: content must not be empty")
 	}
 	f.Tags = normalizeTags(f.Tags)
+	f.Confidence = DefaultConfidence
 
 	fl, err := s.load(scope)
 	if err != nil {
@@ -224,6 +343,7 @@ func (s *Store) Add(scope Scope, f Fragment) (Fragment, error) {
 	}
 	now := time.Now().UTC()
 	f.Created, f.Updated = now, now
+	f.DecayedAt = now
 	f.Scope = scope
 	fl.Fragments = append(fl.Fragments, f)
 	if err := s.save(scope, fl); err != nil {
@@ -265,23 +385,37 @@ func newID(fl *file) (string, error) {
 }
 
 // Search returns fragments matching every term in query (title, content or
-// tags), newest first when query is empty. A limit <= 0 means 10, capped at
-// 50.
+// tags). A limit <= 0 means DefaultLimit, capped at MaxLimit.
+//
+// The query decides what matches; confidence decides what wins. Hits are
+// ranked by relevance (title, then tag, then content) weighted by
+// InjectionScore, so a well-trusted fragment beats a barely trusted one that
+// merely matches in the body text. With an empty query there is no relevance
+// signal and the ranking is InjectionScore alone, i.e. "the most valuable
+// fragments first".
 func (s *Store) Search(scope Scope, query string, limit int) ([]Fragment, error) {
+	return s.search(scope, query, limit)
+}
+
+// search is Search with an explicit limit. limit <= 0 means DefaultLimit; a
+// positive limit is used as given (internal callers ask for more than the
+// model-facing cap allows).
+func (s *Store) search(scope Scope, query string, limit int) ([]Fragment, error) {
 	if limit <= 0 {
-		limit = 10
+		limit = DefaultLimit
 	}
-	if limit > 50 {
-		limit = 50
+	if limit > MaxLimit {
+		limit = MaxLimit
 	}
 	ss, err := scopes(scope)
 	if err != nil {
 		return nil, err
 	}
+	now := time.Now().UTC()
 	terms := strings.Fields(strings.ToLower(query))
 	type scored struct {
 		f     Fragment
-		score int
+		score float64
 	}
 	var hits []scored
 	for _, sc := range ss {
@@ -293,17 +427,18 @@ func (s *Store) Search(scope Scope, query string, limit int) ([]Fragment, error)
 			if f.Scope == "" {
 				f.Scope = sc
 			}
-			score := 0
+			var rel float64
 			if len(terms) == 0 {
-				score = 1
+				rel = 1
 			} else {
 				for _, t := range terms {
-					score += fragmentScore(f, t)
+					rel += float64(fragmentScore(f, t))
+				}
+				if rel <= 0 {
+					continue
 				}
 			}
-			if score > 0 {
-				hits = append(hits, scored{f: f, score: score})
-			}
+			hits = append(hits, scored{f: f, score: rel * InjectionScore(f, now)})
 		}
 	}
 	sort.SliceStable(hits, func(i, j int) bool {
@@ -338,8 +473,126 @@ func fragmentScore(f Fragment, term string) int {
 	return score
 }
 
-// List returns every fragment in scope, newest first.
-func (s *Store) List(scope Scope) ([]Fragment, error) { return s.Search(scope, "", 50) }
+// DefaultLimit and MaxLimit bound the model-facing search.
+const (
+	DefaultLimit = 10
+	MaxLimit     = 50
+)
+
+// List returns the fragments in scope, most valuable first.
+func (s *Store) List(scope Scope) ([]Fragment, error) { return s.Search(scope, "", DefaultLimit) }
+
+// Access records that a fragment was read: it gains confidence, its read
+// counter goes up, and its decay clock restarts. Reading is the strongest
+// positive signal memory has, so it is the only path that both boosts and
+// shields.
+func (s *Store) Access(scope Scope, id string) (Fragment, error) {
+	return s.evolve(scope, id, func(f *Fragment, now time.Time) {
+		f.Confidence = clamp01(f.Confidence + BoostAccess)
+		f.Accessed++
+		f.LastAccessed = now
+		f.DecayedAt = now
+		f.Updated = now
+	})
+}
+
+// Feedback records an explicit verdict on a fragment. useful=false loses
+// confidence and counts as a failure; useful=true is worth less than a read
+// (the model is guessing, not using) but still positive. An All scope is
+// resolved against both files.
+func (s *Store) Feedback(scope Scope, id string, useful bool) (Fragment, error) {
+	if scope == All {
+		var lastErr error
+		for _, sc := range []Scope{Project, Global} {
+			f, err := s.Feedback(sc, id, useful)
+			if err == nil {
+				return f, nil
+			}
+			lastErr = err
+		}
+		return Fragment{}, lastErr
+	}
+	return s.evolve(scope, id, func(f *Fragment, now time.Time) {
+		if useful {
+			f.Confidence = clamp01(f.Confidence + BoostAccess)
+			f.Successes++
+		} else {
+			f.Confidence = clamp01(f.Confidence - PenaltyUseless)
+			f.Failures++
+		}
+		f.LastAccessed = now
+		f.DecayedAt = now
+		f.Updated = now
+	})
+}
+
+// Practice records that a fragment (typically a guide) was applied, and
+// whether it worked. Guides move further than ordinary fragments: a procedure
+// that keeps failing should lose ground faster than a fact.
+//
+// An All scope is resolved against both files: the first fragment with that id
+// wins, which is unambiguous because ids are random.
+func (s *Store) Practice(scope Scope, id string, success bool) (Fragment, error) {
+	if scope == All {
+		return s.practiceAny(id, success)
+	}
+	return s.evolve(scope, id, func(f *Fragment, now time.Time) {
+		f.Uses++
+		if success {
+			f.Successes++
+			f.Confidence = clamp01(f.Confidence + PracticeSuccess)
+		} else {
+			f.Failures++
+			f.Confidence = clamp01(f.Confidence - PracticeFailure)
+		}
+		f.LastAccessed = now
+		f.DecayedAt = now
+		f.Updated = now
+	})
+}
+
+// practiceAny applies Practice to whichever scope holds the id.
+func (s *Store) practiceAny(id string, success bool) (Fragment, error) {
+	var lastErr error
+	for _, sc := range []Scope{Project, Global} {
+		f, err := s.Practice(sc, id, success)
+		if err == nil {
+			return f, nil
+		}
+		lastErr = err
+	}
+	return Fragment{}, lastErr
+}
+
+// evolve applies fn to one fragment and persists the result.
+func (s *Store) evolve(scope Scope, id string, fn func(*Fragment, time.Time)) (Fragment, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return Fragment{}, fmt.Errorf("memory: id must not be empty")
+	}
+	now := time.Now().UTC()
+	var out Fragment
+	found := false
+	err := s.mutate(scope, func(fl *file) error {
+		for i := range fl.Fragments {
+			if fl.Fragments[i].ID != id {
+				continue
+			}
+			fn(&fl.Fragments[i], now)
+			out = fl.Fragments[i]
+			out.Scope = scope
+			found = true
+		}
+		return nil
+	})
+	if err != nil {
+		return Fragment{}, err
+	}
+	if !found {
+		return Fragment{}, fmt.Errorf("memory: no fragment %q", id)
+	}
+	return out, nil
+}
 
 // Get finds one fragment by id.
 func (s *Store) Get(scope Scope, id string) (Fragment, error) {
@@ -438,41 +691,6 @@ func (s *Store) Relations(scope Scope, id string) ([]Relation, error) {
 		}
 	}
 	return out, nil
-}
-
-// Practice records that a fragment (typically a guide) was used, optionally
-// reporting success, and bumps its usage counters.
-func (s *Store) Practice(scope Scope, id string, success bool) (Fragment, error) {
-	f, err := s.Get(scope, id)
-	if err != nil {
-		return Fragment{}, err
-	}
-	fl, err := s.load(f.Scope)
-	if err != nil {
-		return Fragment{}, err
-	}
-	for i := range fl.Fragments {
-		if fl.Fragments[i].ID != id {
-			continue
-		}
-		fl.Fragments[i].Uses++
-		if success {
-			fl.Fragments[i].Successes++
-		} else {
-			fl.Fragments[i].Failures++
-		}
-		fl.Fragments[i].Updated = time.Now().UTC()
-		f = fl.Fragments[i]
-		f.Scope = fl.Fragments[i].Scope
-		if f.Scope == "" {
-			f.Scope = scope
-		}
-		if err := s.save(f.Scope, fl); err != nil {
-			return Fragment{}, err
-		}
-		return f, nil
-	}
-	return Fragment{}, fmt.Errorf("memory: no fragment %q", id)
 }
 
 // FormatList renders one short line per fragment.

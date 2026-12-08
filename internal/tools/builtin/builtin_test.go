@@ -53,6 +53,7 @@ func TestMain(m *testing.M) {
 func newDeps(t *testing.T) *Deps {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // hermetic: no user config
+	t.Setenv("XDG_DATA_HOME", t.TempDir())   // hermetic: no global memory file
 	cwd := t.TempDir()
 	res, err := config.LoadWithProvider(t.Context(), "", cwd, "")
 	if err != nil {
@@ -417,8 +418,8 @@ func TestSpecsAreValidAndUnique(t *testing.T) {
 			t.Errorf("%s: Parameters is not valid JSON: %v", name, err)
 		}
 	}
-	if len(seen) != 19 {
-		t.Errorf("expected 19 built-in tools, got %d", len(seen))
+	if len(seen) != 20 {
+		t.Errorf("expected 20 built-in tools, got %d", len(seen))
 	}
 }
 
@@ -449,6 +450,38 @@ func TestTodoTools(t *testing.T) {
 	}
 	if got := d.Session.Todo(); len(got) != 2 {
 		t.Errorf("checklist changed after rejected writes: %+v", got)
+	}
+}
+
+// A negative verdict lowers a fragment's confidence: that is how a stale
+// memory stops being offered without anyone having to delete it.
+func TestMemoryFeedback(t *testing.T) {
+	d := newDeps(t)
+	out, err := run(t, d, "memory_save", `{"scope":"project","type":"fact","title":"old claim","content":"the build uses make"}`)
+	if err != nil {
+		t.Fatalf("memory_save: %v", err)
+	}
+	id := strings.Fields(out)[1]
+	before, err := d.Memory.Get(memory.Project, id)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	out, err = run(t, d, "memory_feedback", `{"id":"`+id+`","useful":false}`)
+	if err != nil {
+		t.Fatalf("memory_feedback: %v", err)
+	}
+	if !strings.Contains(out, "not useful") {
+		t.Errorf("memory_feedback out = %q", out)
+	}
+	after, err := d.Memory.Get(memory.Project, id)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if after.Confidence >= before.Confidence {
+		t.Errorf("negative feedback did not lower confidence: %v -> %v", before.Confidence, after.Confidence)
+	}
+	if _, err := run(t, d, "memory_feedback", `{"id":"missing","useful":true}`); err == nil {
+		t.Error("feedback on a missing id succeeded")
 	}
 }
 
@@ -498,7 +531,16 @@ func TestMemoryTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("memory_practice: %v", err)
 	}
-	if !strings.Contains(out, "uses=1") {
+	if !strings.Contains(out, "uses=1 successes=1 failures=0") {
+		t.Errorf("memory_practice out = %q", out)
+	}
+
+	// A failed practice lowers the guide's confidence.
+	out, err = run(t, d, "memory_practice", `{"id":"`+second+`","success":false}`)
+	if err != nil {
+		t.Fatalf("memory_practice: %v", err)
+	}
+	if !strings.Contains(out, "uses=2 successes=1 failures=1") {
 		t.Errorf("memory_practice out = %q", out)
 	}
 

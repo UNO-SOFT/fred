@@ -37,6 +37,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/UNO-SOFT/fred/internal/memory"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -61,6 +62,7 @@ type Config struct {
 	Sandbox        SandboxConfig     `json:"sandbox"`
 	Bash           BashConfig        `json:"bash"`
 	Skills         SkillsConfig      `json:"skills"`
+	Memory         MemoryConfig      `json:"memory"`
 	MCPServers     []MCPServerConfig `json:"mcp_servers"`
 	Worktree       WorktreeConfig    `json:"worktree"`
 	Web            WebConfig         `json:"web"`
@@ -125,6 +127,24 @@ type WebConfig struct {
 	FetchTimeout     string `json:"fetch_timeout"`
 	FetchMaxBytes    int    `json:"fetch_max_bytes"`
 	SearchMaxResults int    `json:"search_max_results"`
+}
+
+// MemoryConfig controls durable memory: how much of it is injected into the
+// system prompt and how unaccessed fragments age.
+type MemoryConfig struct {
+	// Enabled injects the memory block into the system prompt (default true).
+	Enabled bool `json:"enabled"`
+	// Decay is "linear" (default) or "ebbinghaus" (per-type half-life).
+	Decay string `json:"decay"`
+	// Token budgets per injection layer: the most valuable fragments in
+	// full, a one-line index of the next tier, and the guides.
+	FullTokens    int `json:"full_tokens"`
+	SummaryTokens int `json:"summary_tokens"`
+	GuideTokens   int `json:"guide_tokens"`
+	// Entry caps per layer, independent of the token budgets.
+	FullCount    int `json:"full_count"`
+	SummaryCount int `json:"summary_count"`
+	GuideCount   int `json:"guide_count"`
 }
 
 type SkillsConfig struct {
@@ -394,6 +414,28 @@ func applyDefaults(cfg *Config) {
 	if cfg.Web.SearchMaxResults <= 0 {
 		cfg.Web.SearchMaxResults = 5
 	}
+	if cfg.Memory.Decay == "" {
+		cfg.Memory.Decay = string(memory.DecayLinear)
+	}
+	d := memory.InjectDefaults()
+	if cfg.Memory.FullTokens == 0 {
+		cfg.Memory.FullTokens = d.FullTokens
+	}
+	if cfg.Memory.SummaryTokens == 0 {
+		cfg.Memory.SummaryTokens = d.SummaryTokens
+	}
+	if cfg.Memory.GuideTokens == 0 {
+		cfg.Memory.GuideTokens = d.GuideTokens
+	}
+	if cfg.Memory.FullCount == 0 {
+		cfg.Memory.FullCount = d.FullCount
+	}
+	if cfg.Memory.SummaryCount == 0 {
+		cfg.Memory.SummaryCount = d.SummaryCount
+	}
+	if cfg.Memory.GuideCount == 0 {
+		cfg.Memory.GuideCount = d.GuideCount
+	}
 }
 
 func (p ProviderConfig) validate() error {
@@ -440,6 +482,26 @@ func validate(cfg *Config) error {
 		}
 		if strings.Contains(r, "..") {
 			return fmt.Errorf("config: root %q must not contain \"..\"", r)
+		}
+	}
+	switch memory.DecayModel(cfg.Memory.Decay) {
+	case memory.DecayLinear, memory.DecayEbbinghaus:
+	default:
+		return fmt.Errorf("config: memory.decay must be \"linear\" or \"ebbinghaus\", got %q", cfg.Memory.Decay)
+	}
+	for _, b := range []struct {
+		v    int
+		name string
+	}{
+		{cfg.Memory.FullTokens, "memory.full_tokens"},
+		{cfg.Memory.SummaryTokens, "memory.summary_tokens"},
+		{cfg.Memory.GuideTokens, "memory.guide_tokens"},
+		{cfg.Memory.FullCount, "memory.full_count"},
+		{cfg.Memory.SummaryCount, "memory.summary_count"},
+		{cfg.Memory.GuideCount, "memory.guide_count"},
+	} {
+		if b.v < 0 {
+			return fmt.Errorf("config: %s must not be negative, got %d", b.name, b.v)
 		}
 	}
 	for _, s := range cfg.MCPServers {

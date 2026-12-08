@@ -31,6 +31,9 @@ type Deps struct {
 	Session *session.Session
 	// Memory backs the memory_* tools (nil disables them).
 	Memory *memory.Store
+	// Inject configures the memory block the agent puts in its system
+	// prompt (zero = the defaults).
+	Inject memory.InjectConfig
 }
 
 // All returns fred's built-in tools.
@@ -55,6 +58,7 @@ func All(d *Deps) []tools.Tool {
 		&memoryDeleteTool{d: d},
 		&memoryLinkTool{d: d},
 		&memoryPracticeTool{d: d},
+		&memoryFeedbackTool{d: d},
 	}
 }
 

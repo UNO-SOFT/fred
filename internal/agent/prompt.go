@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/UNO-SOFT/fred/internal/config"
+	"github.com/UNO-SOFT/fred/internal/memory"
 )
 
 // SystemPrompt builds fred's system message from the resolved config. It is
@@ -16,6 +17,33 @@ import (
 // changed working directory, tool set or locality is always reflected.
 func SystemPrompt(res *config.Resolved) string {
 	return systemPrompt(res, true)
+}
+
+// SystemPromptWithMemory is SystemPrompt plus the durable memory block. It is
+// what the agent actually sends: the memory is regenerated per turn, so a
+// fragment saved a moment ago is already in context, and nothing about it is
+// ever written into the session.
+//
+// mem may be nil (memory disabled), in which case this is SystemPrompt.
+func SystemPromptWithMemory(res *config.Resolved, mem *memory.Store) string {
+	base := systemPrompt(res, true)
+	if mem == nil {
+		return base
+	}
+	block, _, err := mem.Inject(memory.InjectConfig{
+		FullTokens:    res.Cfg.Memory.FullTokens,
+		SummaryTokens: res.Cfg.Memory.SummaryTokens,
+		GuideTokens:   res.Cfg.Memory.GuideTokens,
+		FullCount:     res.Cfg.Memory.FullCount,
+		SummaryCount:  res.Cfg.Memory.SummaryCount,
+		GuideCount:    res.Cfg.Memory.GuideCount,
+	})
+	if err != nil || strings.TrimSpace(block) == "" {
+		// A memory read failure must not break the turn: the model can
+		// still call memory_search.
+		return base
+	}
+	return base + block
 }
 
 // subagentSystemPrompt is the base prompt without the orchestration section
@@ -50,6 +78,7 @@ func systemPrompt(res *config.Resolved, orchestrate bool) string {
 	b.WriteString("- Before a substantial task, use memory_search to recall relevant facts, lessons, warnings and guides. Search project memory for this repository and global memory for general knowledge.\n")
 	b.WriteString("- After learning something durable, save it with memory_save: a short title and a self-contained content with concrete identifiers. Use \"project\" scope for facts about this repository and \"global\" for reusable knowledge. Do not save transient task state or secrets.\n")
 	b.WriteString("- Use memory_link to relate fragments (supports, contradicts, supersedes, related_to) and memory_practice after applying a guide, reporting whether it worked.\n")
+	b.WriteString("- Use memory_feedback when a fragment turns out to be wrong or stale: it lowers that fragment's confidence so it stops being offered.\n")
 
 	b.WriteString("\n## Working style\n")
 	b.WriteString("- Be concise. Do the work, then summarize what changed and how it was verified.\n")

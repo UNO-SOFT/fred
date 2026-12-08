@@ -685,8 +685,8 @@ func TestBuildRegistry_BuiltinOnly(t *testing.T) {
 		t.Errorf("warnings = %v, want none", warnings)
 	}
 	tools_ := reg.List()
-	if len(tools_) != 19 {
-		t.Errorf("registry has %d tools, want 19", len(tools_))
+	if len(tools_) != 20 {
+		t.Errorf("registry has %d tools, want 20", len(tools_))
 	}
 	seen := map[string]bool{}
 	for _, tl := range tools_ {
@@ -697,7 +697,7 @@ func TestBuildRegistry_BuiltinOnly(t *testing.T) {
 		"bash", "web_search", "http_fetch", "list_skills", "load_skill",
 		"todo_write", "todo_read",
 		"memory_save", "memory_search", "memory_read", "memory_delete",
-		"memory_link", "memory_practice",
+		"memory_link", "memory_practice", "memory_feedback",
 	} {
 		if !seen[name] {
 			t.Errorf("registry missing built-in tool %q", name)

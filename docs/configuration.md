@@ -168,9 +168,19 @@ checkout, so parallel sessions cannot collide. Project memory
 or removes the worktree; `/worktree` prints the paths and the merge/remove
 commands.
 
-## Memory
+## `[memory]`
 
-Memory has no configuration keys. Fragments are stored in two JSON files:
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `decay` | `"linear"` | how unaccessed fragments age: `linear` (−0.002/day) or `ebbinghaus` (per-type half-life) |
+| `full_tokens` | `800` | token budget for the fragments injected in full |
+| `summary_tokens` | `300` | token budget for the one-line index |
+| `guide_tokens` | `300` | token budget for the guide layer |
+| `full_count` | `8` | cap on full entries, independent of the budget |
+| `summary_count` | `20` | cap on index entries |
+| `guide_count` | `6` | cap on guides |
+
+Fragments are stored in two JSON files:
 
 | Scope | Path |
 |-------|------|
@@ -179,8 +189,27 @@ Memory has no configuration keys. Fragments are stored in two JSON files:
 
 Both directories are created on the first write. The model manages the files
 through `memory_save`, `memory_search`, `memory_read`, `memory_delete`,
-`memory_link` and `memory_practice`; `/memory [query]` in the TUI lists or
-searches them.
+`memory_link`, `memory_practice` and `memory_feedback`; `/memory [query]` in
+the TUI lists or searches them.
+
+Every turn, the best-ranked fragments are injected into the system prompt (up
+to the budgets above) — the model starts the session already knowing them.
+Ranking is `confidence × 0.7 + recency × 0.3`, so what you read rises and what
+is ignored sinks:
+
+- reading a fragment (`memory_search`, `memory_read`) raises its confidence by
+  0.015 and restarts its decay clock;
+- `memory_feedback` with `useful = false` lowers it by 0.02, and a failed
+  `memory_practice` by 0.03;
+- a fragment that is injected repeatedly but never read slowly loses ground
+  (0.002 per ten impressions), so stale knowledge stops crowding out fresh
+  knowledge instead of living forever;
+- nothing is ever deleted automatically. A fragment that is genuinely wrong
+  should be corrected with `memory_feedback` or removed with `memory_delete`.
+
+Decay is lazy: it is applied when memory is read, from the wall-clock time
+since the fragment was last touched, so restarting fred often does not make
+memory rot faster.
 
 ## Full example
 
@@ -197,6 +226,11 @@ write_roots = ["$HOME/projects"]
 
 [web]
 search_max_results = 5
+
+[memory]
+decay         = "ebbinghaus"
+full_tokens   = 800
+summary_count = 20
 
 [[mcp_servers]]
 name    = "docs"

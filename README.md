@@ -115,6 +115,7 @@ Built-in tools (all sandboxed):
 | `memory_delete` | delete an obsolete fragment |
 | `memory_link` | relate two fragments (supports, contradicts, ...) |
 | `memory_practice` | record that a guide was used and whether it worked |
+| `memory_feedback` | record that a fragment was right or wrong |
 | `task` | delegate one self-contained part of the plan to a subagent |
 
 MCP stdio servers add tools namespaced as `mcp_<server>_<tool>`. See
@@ -230,9 +231,17 @@ optional tags. They live in two JSON files:
 The model writes them with `memory_save`, searches them with
 `memory_search` before substantial work, and relates them with
 `memory_link` (`supports`, `contradicts`, `supersedes`, `related_to`).
-`memory_practice` tracks how often a guide helped. `/memory [query]` lists or
+`memory_practice` tracks how often a guide helped, and `memory_feedback`
+records whether a fragment turned out to be right. `/memory [query]` lists or
 searches fragments from the TUI. Nothing is recorded automatically: memory
 only contains what the model (or you) chose to save.
+
+Knowledge then evolves through use. Every fragment carries a confidence:
+reading it raises it, negative feedback lowers it, and a fragment that keeps
+being shown but never used slowly sinks. The best-ranked fragments are injected
+into the system prompt at the start of every turn (a few hundred tokens, bounded
+by `[memory]`), so fred begins a session already knowing what it learned last
+time — and stops offering what stopped being useful.
 
 ### Session worktrees
 
