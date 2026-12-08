@@ -726,3 +726,42 @@ func TestTurn_InterruptCancelsOnlyTheTurn(t *testing.T) {
 		t.Errorf("second turn output = %q, want a fresh answer", got)
 	}
 }
+
+// A Ctrl-C at the prompt, with no turn running, must acknowledge the
+// keystroke instead of dropping it silently — and must not cancel anything.
+func TestInterrupt_NoTurnInFlight(t *testing.T) {
+	var out strings.Builder
+	u := &UI{out: &out}
+	u.interrupt()
+	if got := out.String(); !strings.Contains(got, "(no turn in flight)") {
+		t.Errorf("output = %q, want the idle-prompt notice", got)
+	}
+
+	// The idle interrupt must not poison the session: a following turn
+	// still runs to completion.
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	res, err := config.LoadWithProvider(context.Background(), "", t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	store, err := session.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("session.NewStore: %v", err)
+	}
+	se, err := store.Create("test-model")
+	if err != nil {
+		t.Fatalf("store.Create: %v", err)
+	}
+	u = New(store, res, &out, false)
+	u.SetAgent(agent.New(&fakeProv{resps: []provider.Response{{Content: "ok"}}}, tools.NewRegistry(), se, res))
+
+	ctx := context.Background()
+	u.interrupt() // stray Ctrl-C between turns
+	u.turn(ctx, "hi")
+	if got := out.String(); !strings.Contains(got, "ok") {
+		t.Errorf("output = %q, want the turn to run normally", got)
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("session context canceled by the interrupt: %v", err)
+	}
+}

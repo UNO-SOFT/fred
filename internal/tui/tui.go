@@ -182,7 +182,8 @@ func (u *UI) Run(ctx context.Context) {
 // watchInterrupt routes SIGINT to the running turn for as long as the loop
 // runs, and returns the stop function. Registering a handler matters even
 // when no turn is running: without one the default action of SIGINT would
-// kill fred, while with one a stray Ctrl-C at the prompt is simply dropped.
+// kill fred, while with one a stray Ctrl-C at the prompt is dropped with a
+// notice instead.
 func (u *UI) watchInterrupt() func() {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt)
@@ -204,14 +205,18 @@ func (u *UI) watchInterrupt() func() {
 }
 
 // interrupt cancels the turn in flight, if any. It is the route for Ctrl-C
-// (and for tests, which call it directly instead of raising a signal).
+// (and for tests, which call it directly instead of raising a signal). A
+// stray Ctrl-C at the prompt would otherwise be dropped in silence, which
+// reads like a hung terminal, so the dropped keystroke is acknowledged.
 func (u *UI) interrupt() {
 	u.turnMu.Lock()
 	cancel := u.turnCancel
 	u.turnMu.Unlock()
-	if cancel != nil {
-		cancel()
+	if cancel == nil {
+		fmt.Fprintln(u.out, "  (no turn in flight)")
+		return
 	}
+	cancel()
 }
 
 // read reads one input line. On a terminal it uses readline (which prints
