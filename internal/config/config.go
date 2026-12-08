@@ -591,14 +591,27 @@ func resolve(ctx context.Context, cfg *Config, cwd, providerName string) (*Resol
 		*dst = append(*dst, a)
 		return nil
 	}
+	// addAbsResolved adds the absolute path plus its symlink-resolved form,
+	// like the exec roots below. Landlock matches resolved paths, so a root
+	// reached through a symlink (a linked project dir, /tmp on macOS) would
+	// not be granted without the resolved form.
+	addAbsResolved := func(dst *[]string, p string) error {
+		if err := addAbs(dst, p); err != nil {
+			return err
+		}
+		if r, err := filepath.EvalSymlinks((*dst)[len(*dst)-1]); err == nil {
+			*dst = append(*dst, r)
+		}
+		return nil
+	}
 
 	for _, p := range read {
-		if err := addAbs(&readRoots, p); err != nil {
+		if err := addAbsResolved(&readRoots, p); err != nil {
 			return nil, fmt.Errorf("config: read_roots: %v", err)
 		}
 	}
 	for _, p := range write {
-		if err := addAbs(&writeRoots, p); err != nil {
+		if err := addAbsResolved(&writeRoots, p); err != nil {
 			return nil, fmt.Errorf("config: write_roots: %v", err)
 		}
 	}

@@ -316,6 +316,55 @@ func TestExecReadDeniedOutside(t *testing.T) {
 	}
 }
 
+// newTestRunnerWithWriteRoots is newTestRunner with an explicit
+// [sandbox] write_roots, written to a .fred.toml in the working directory.
+func newTestRunnerWithWriteRoots(t *testing.T, cwd string, roots []string) *Runner {
+	t.Helper()
+	var b strings.Builder
+	b.WriteString("[sandbox]\nwrite_roots = [")
+	for i, r := range roots {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		fmt.Fprintf(&b, "%q", r)
+	}
+	b.WriteString("]\n")
+	mustWriteFile(t, filepath.Join(cwd, ".fred.toml"), b.String())
+	return newTestRunner(t, cwd)
+}
+
+// TestExecWriteAllowedInCwdUnderExplicitWriteRoots checks that the working
+// directory is writable for the bash tool even when write_roots is set
+// explicitly without listing it: like the file tools (FilePolicy), BashPolicy
+// always grants the working directory, so a command that creates or edits
+// project files keeps working.
+func TestExecWriteAllowedInCwdUnderExplicitWriteRoots(t *testing.T) {
+	cwd := t.TempDir()
+	r := newTestRunnerWithWriteRoots(t, cwd, []string{filepath.Join(cwd, "sub")})
+
+	res, err := r.Execute(t.Context(), r.BashPolicy(), Action{
+		Kind: "exec",
+		Exec: ExecOp{
+			Command: "sh",
+			Args:    []string{"-c", "echo hello > made-by-bash.txt && cat made-by-bash.txt"},
+			Dir:     cwd,
+		},
+	})
+	if err != nil {
+		t.Fatalf("exec: %v (stderr: %s)", err, res.Stderr)
+	}
+	if res.ExitCode != 0 {
+		t.Fatalf("exit = %d, stderr = %q, want a successful write in the cwd", res.ExitCode, res.Stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(cwd, "made-by-bash.txt"))
+	if err != nil {
+		t.Fatalf("file not created in the cwd: %v", err)
+	}
+	if string(data) != "hello\n" {
+		t.Errorf("file content = %q, want %q", data, "hello\n")
+	}
+}
+
 // TestExecWriteDeniedOutside checks Landlock write denial for a directory
 // outside the write roots.
 func TestExecWriteDeniedOutside(t *testing.T) {

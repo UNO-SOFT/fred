@@ -315,15 +315,22 @@ func (r *Runner) FilePolicy(write bool) Policy {
 
 // BashPolicy is the policy for the bash tool: exec roots (exec+read), read
 // roots, and write roots. No network. The write surface is the write roots
-// (the project) only; Widen it via
-// sandbox.write_roots if a tool genuinely needs it.
+// (the project) plus the working directory; Widen it via
+// sandbox.write_roots if a tool genuinely needs more.
 // The child also grants /dev/null as a file-level exception, so ordinary
 // tools that redirect to it keep working without granting all of /dev.
 func (r *Runner) BashPolicy() Policy {
 	ro := append([]string{}, r.res.RuntimeRead...)
 	ro = append(ro, r.res.ReadRoots...)
 	ro = append(ro, r.res.ExecRoots...)
+	// The working directory is always part of the writable surface, like
+	// for the file tools (FilePolicy): without this, a bash command could
+	// not create or modify anything in the project the user is working on
+	// whenever write_roots is set explicitly without listing the working
+	// directory. The duplicate case (write_roots = ["."]) is harmless:
+	// Policy.Apply compacts the sorted list.
 	rw := append([]string{}, r.res.WriteRoots...)
+	rw = append(rw, r.res.Cwd)
 	// /dev is read-only, but programs (including git and Go tools) need to
 	// open /dev/null for writing. The child grants only that file, not the
 	// whole device directory.
