@@ -450,9 +450,7 @@ func validate(cfg *Config) error {
 			return fmt.Errorf("config: mcp server %q: command is required", s.Name)
 		}
 		for _, p := range s.TCP {
-			if p < 1 || p > 65535 {
-				return fmt.Errorf("config: mcp server %q: invalid tcp port %d", s.Name, p)
-			}
+			return fmt.Errorf("config: mcp server %q: invalid tcp port %d", s.Name, p)
 		}
 	}
 	return nil

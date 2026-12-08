@@ -158,7 +158,7 @@ back to the configured model, so routing never blocks work.
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `enabled` | `false` | run every session in its own git worktree |
-| `dir` | `$XDG_DATA_HOME/fred/worktrees` | parent directory for session worktrees |
+| `dir` | `.fred/worktrees` | parent directory for session worktrees |
 
 When enabled (or with `--worktree`), fred creates a worktree on branch
 `fred/<session-id>` from the repository's `HEAD`, changes into it, and runs

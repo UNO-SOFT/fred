@@ -26,14 +26,7 @@ const BranchPrefix = "fred/"
 
 // defaultDir returns the default worktree parent: the fred data directory.
 func defaultDir() (string, error) {
-	if d := os.Getenv("XDG_DATA_HOME"); d != "" {
-		return filepath.Join(d, "fred", "worktrees"), nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("worktree: %v", err)
-	}
-	return filepath.Join(home, ".local", "share", "fred", "worktrees"), nil
+	return filepath.Join(".fred", "worktrees"), nil
 }
 
 // Setup prepares the worktree for sessionID. repoCwd is the directory fred
