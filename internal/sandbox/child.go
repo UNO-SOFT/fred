@@ -158,8 +158,21 @@ func fail(code int, msg string) int {
 // still strictly enforced.
 func applyLandlock(p Policy) error {
 	var rules []landlock.Rule
+	// /dev/null is opened for writing by programs such as git and the Go
+	// toolchain. Grant just this file; making all of /dev writable would
+	// expose unrelated devices. Keep it separate from directory rules so
+	// it applies to every exec policy, independently of its other roots.
+	if len(p.RODirs) > 0 || len(p.RWDirs) > 0 || len(p.ROFiles) > 0 || len(p.RWFiles) > 0 {
+		rules = append(rules, landlock.RWFiles("/dev/null").IgnoreIfMissing())
+	}
 	if len(p.RODirs) > 0 {
 		rules = append(rules, landlock.RODirs(p.RODirs...).IgnoreIfMissing())
+	}
+	if len(p.ROFiles) > 0 {
+		rules = append(rules, landlock.ROFiles(p.ROFiles...).IgnoreIfMissing())
+	}
+	if len(p.RWFiles) > 0 {
+		rules = append(rules, landlock.RWFiles(p.RWFiles...).IgnoreIfMissing())
 	}
 	if len(p.RWDirs) > 0 {
 		rules = append(rules, landlock.RWDirs(p.RWDirs...).IgnoreIfMissing())

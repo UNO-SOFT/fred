@@ -38,7 +38,13 @@ const sandboxErrMarker = "FRED_SANDBOX_ERR:"
 type Policy struct {
 	RODirs []string `json:"ro_dirs"` // read + execute + read_dir directories
 	RWDirs []string `json:"rw_dirs"` // read + write directories
-	TCP    []uint16 `json:"tcp"`     // TCP ports the child may connect() to
+	// ROFiles and RWFiles are file-level grants. They cover the file itself,
+	// not its parent directory, so an optional file can be granted without
+	// making its siblings writable. RWFiles also permits reading and
+	// executing the file; the directory is not granted.
+	ROFiles []string `json:"ro_files,omitempty"`
+	RWFiles []string `json:"rw_files,omitempty"`
+	TCP     []uint16 `json:"tcp"` // TCP ports the child may connect() to
 }
 
 // Action is what the sandboxed child does.
@@ -305,11 +311,16 @@ func (r *Runner) FilePolicy(write bool) Policy {
 // (the project) only; /tmp is deliberately NOT writable by default, so a
 // command cannot plant files outside the project. Widen it via
 // sandbox.write_roots if a tool genuinely needs it.
+// The child also grants /dev/null as a file-level exception, so ordinary
+// tools that redirect to it keep working without granting all of /dev.
 func (r *Runner) BashPolicy() Policy {
 	ro := append([]string{}, r.res.RuntimeRead...)
 	ro = append(ro, r.res.ReadRoots...)
 	ro = append(ro, r.res.ExecRoots...)
 	rw := append([]string{}, r.res.WriteRoots...)
+	// /dev is read-only, but programs (including git and Go tools) need to
+	// open /dev/null for writing. The child grants only that file, not the
+	// whole device directory.
 	return Policy{RODirs: ro, RWDirs: rw}
 }
 

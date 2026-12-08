@@ -237,6 +237,41 @@ func TestExecAllowed(t *testing.T) {
 	}
 }
 
+// TestExecDevNullWritable checks that git and other standard tools can open
+// /dev/null for writing. It must be granted by file rather than by making
+// all of /dev writable, so TestExecOtherDevNotWritable guards that boundary.
+func TestExecDevNullWritable(t *testing.T) {
+	r := newTestRunner(t, t.TempDir())
+
+	res, err := r.Execute(t.Context(), r.BashPolicy(), Action{
+		Kind: "exec",
+		Exec: ExecOp{Command: "sh", Args: []string{"-c", "echo discarded > /dev/null && cat /dev/null"}, Dir: r.res.Cwd},
+	})
+	if err != nil {
+		t.Fatalf("exec: %v (stderr: %s)", err, res.Stderr)
+	}
+	if res.ExitCode != 0 || res.Stderr != "" {
+		t.Fatalf("exit = %d, stderr = %q, want 0 and empty stderr", res.ExitCode, res.Stderr)
+	}
+}
+
+// TestExecOtherDevNotWritable checks that the /dev/null file grant does not
+// also grant write access to other entries in /dev.
+func TestExecOtherDevNotWritable(t *testing.T) {
+	r := newTestRunner(t, t.TempDir())
+
+	res, err := r.Execute(t.Context(), r.BashPolicy(), Action{
+		Kind: "exec",
+		Exec: ExecOp{Command: "sh", Args: []string{"-c", "echo x > /dev/zero"}, Dir: r.res.Cwd},
+	})
+	if err != nil {
+		t.Fatalf("the command itself should run (denial is the command's problem): %v", err)
+	}
+	if res.ExitCode == 0 {
+		t.Fatal("/dev/zero was writable; the file grant leaked to the rest of /dev")
+	}
+}
+
 // TestExecExitCodeIsData checks that a non-zero command exit is reported as
 // data (ExitCode), not as a sandbox error.
 func TestExecExitCodeIsData(t *testing.T) {
