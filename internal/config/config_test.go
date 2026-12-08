@@ -7,6 +7,7 @@ package config
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -367,6 +368,71 @@ func TestExplicitConfig(t *testing.T) {
 	}
 	if res.ProviderSource != "explicit --config" {
 		t.Errorf("source = %q, want explicit --config", res.ProviderSource)
+	}
+}
+
+// TestResolve_GitWorktreeIndexWritable is the regression test for git
+// commands failing in a session worktree: the worktree's .git is a gitfile
+// pointing into the main checkout's .git/worktrees/<name> directory, which
+// holds the index. Without granting that directory, git stash / add / commit
+// fail with "index lock: Permission denied" under Landlock.
+func TestResolve_GitWorktreeIndexWritable(t *testing.T) {
+	writeUserCfg(t, "")
+
+	// Build a repo with a linked worktree, like fred does. GIT_DIR and
+	// friends must be cleared: the test may run inside a fred session
+	// worktree, whose environment points git at that worktree, and
+	// t.Setenv("") would export GIT_DIR="" which breaks git.
+	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"} {
+		t.Setenv(k, " ")
+		os.Unsetenv(k)
+	}
+	main := t.TempDir()
+	run := func(dir string, args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	run(main, "init", "-b", "main")
+	run(main, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init")
+	wt := filepath.Join(t.TempDir(), "wt")
+	branch := "fred/gittest-" + filepath.Base(t.TempDir())
+	run(main, "worktree", "add", "-b", branch, wt, "HEAD")
+
+	gitDir := filepath.Join(main, ".git", "worktrees", "wt")
+	if _, err := os.Stat(filepath.Join(gitDir, "index")); err != nil {
+		t.Fatalf("worktree git dir has no index: %v", err)
+	}
+
+	res := resolveCfg(t, "", wt, "")
+	has := func(list []string, p string) bool {
+		for _, d := range list {
+			if d == p {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(res.WriteRoots, gitDir) {
+		t.Errorf("WriteRoots = %v, want it to contain the worktree git dir %q (index lock)", res.WriteRoots, gitDir)
+	}
+
+	// ResolveGitDir itself: gitfile pointer, plain checkout, non-repo.
+	if got := ResolveGitDir(wt); got != gitDir {
+		t.Errorf("ResolveGitDir(worktree) = %q, want %q", got, gitDir)
+	}
+	if got := ResolveGitDir(main); got != filepath.Join(main, ".git") {
+		t.Errorf("ResolveGitDir(main) = %q, want %q", got, filepath.Join(main, ".git"))
+	}
+	if got := ResolveGitDir(t.TempDir()); got != "" {
+		t.Errorf("ResolveGitDir(non-repo) = %q, want empty", got)
+	}
+
+	// A plain checkout needs no extra root (its .git is inside the cwd).
+	plain := resolveCfg(t, "", main, "")
+	if has(plain.WriteRoots, filepath.Join(main, ".git")) {
+		t.Errorf("WriteRoots = %v, want no extra .git root for a plain checkout", plain.WriteRoots)
 	}
 }
 

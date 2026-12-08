@@ -83,6 +83,18 @@ func Setup(ctx context.Context, repoCwd, sessionID, baseDir string) (*config.Wor
 	}
 
 	info := &config.WorktreeInfo{Path: path, Branch: branch, Main: root, Session: sessionID}
+	// Record the per-worktree git directory (the .git/worktrees/<name>
+	// directory in the main checkout) so the sandbox can grant it write
+	// access; the worktree's own .git is only a gitfile pointer.
+	if data, err := os.ReadFile(filepath.Join(path, ".git")); err == nil {
+		if s := strings.TrimSpace(string(data)); strings.HasPrefix(s, "gitdir:") {
+			target := strings.TrimSpace(strings.TrimPrefix(s, "gitdir:"))
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(path, target)
+			}
+			info.GitDir = filepath.Clean(target)
+		}
+	}
 	if err := save(baseDir, info); err != nil {
 		return nil, err
 	}

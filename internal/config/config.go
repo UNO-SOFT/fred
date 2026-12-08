@@ -201,6 +201,40 @@ type WorktreeInfo struct {
 	Branch  string `json:"branch"`
 	Main    string `json:"main"`
 	Session string `json:"session"`
+	// GitDir is the per-worktree git directory in the main checkout
+	// (resolved from the worktree's .git gitfile). The worktree's index,
+	// refs and logs live there; config.Resolve grants it write access so
+	// git (stash, commit, …) works inside the sandbox. It may be empty
+	// when it could not be determined at setup time.
+	GitDir string `json:"git_dir,omitempty"`
+}
+
+// ResolveGitDir reads the .git entry of dir and returns the git directory
+// it points at: the absolute path named in a "gitdir: …" gitfile (a linked
+// worktree), or the real .git directory of a plain checkout. It returns an
+// empty string when dir is not a git repository or the entry cannot be
+// determined; callers treat that as "no extra grant needed".
+func ResolveGitDir(dir string) string {
+	data, err := os.ReadFile(filepath.Join(dir, ".git"))
+	if err == nil {
+		s := strings.TrimSpace(string(data))
+		rest, ok := strings.CutPrefix(s, "gitdir:")
+		if !ok {
+			return "" // not a gitfile pointer
+		}
+		target := strings.TrimSpace(rest)
+		if target == "" {
+			return ""
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(dir, target)
+		}
+		return filepath.Clean(target)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, ".git")); err == nil && fi.IsDir() {
+		return filepath.Join(dir, ".git")
+	}
+	return ""
 }
 
 // Load reads and merges configuration from the given sources.
@@ -613,6 +647,19 @@ func resolve(ctx context.Context, cfg *Config, cwd, providerName string) (*Resol
 		write = []string{"."}
 	}
 	write = append(write, GoCacheDirs...)
+
+	// A session running in its own git worktree keeps its git metadata
+	// (index, per-worktree refs, logs, HEAD) in the main checkout's
+	// .git/worktrees/<name> directory, not in the worktree itself. Without
+	// that directory in the write roots, git commands that write the index
+	// (git stash, git add, git commit, …) fail with "index lock …:
+	// Permission denied" under Landlock. Grant it here so it lands in both
+	// the config-derived WriteRoots and the master policy. For a plain
+	// checkout the git directory is <cwd>/.git, already covered by the
+	// working-directory grant, so no extra root is added.
+	if gitDir := ResolveGitDir(cwd); gitDir != "" && gitDir != filepath.Join(cwd, ".git") {
+		write = append(write, gitDir)
+	}
 
 	// Runtime directories that any sandboxed child needs to read.
 	runtime := append(append([]string(nil), RuntimeDirs...), GoRuntimeDirs...)

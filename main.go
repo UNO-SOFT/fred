@@ -27,6 +27,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 
 	"github.com/UNO-SOFT/fred/internal/agent"
@@ -118,8 +119,18 @@ func Main() error {
 		cwd = wt.Path
 	}
 
+	// The master must be able to run git in the worktree too: a worktree's
+	// git metadata (index, per-worktree refs) lives in the main checkout's
+	// .git/worktrees/<name> directory, outside the granted worktree. Grant
+	// it here (belt) alongside the config-derived WriteRoots grant
+	// (suspenders) so master-side git commands cannot hit the index lock.
+	masterRW := []string{cwd}
+	if gitDir := config.ResolveGitDir(cwd); gitDir != "" && gitDir != filepath.Join(cwd, ".git") {
+		masterRW = append(masterRW, gitDir)
+	}
+
 	if err := sandbox.RunMaster(ctx, sandbox.Policy{
-		RWDirs: []string{cwd},
+		RWDirs: masterRW,
 		TCP:    cfg.TCPPorts(),
 	}); err != nil {
 		return fmt.Errorf("lock master process: %w", err)
