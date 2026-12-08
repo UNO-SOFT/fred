@@ -40,6 +40,20 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
+var (
+	GoCacheDirs, GoRuntimeDirs, GoRuntimeFiles []string
+
+	RuntimeDirs = []string{
+		"/etc", "/dev", "/proc", "/sys",
+		"/lib", "/lib64", "/usr/lib", "/usr/lib64",
+		"/usr/share",
+		"/etc/profiles",
+		"/bin", "/usr/bin", "/usr/sbin", "/sbin", "/usr/local/bin",
+		"/nix/store", "/nix/var",
+	}
+	ExecDirs = []string{"/bin", "/usr/bin", "/usr/sbin", "/sbin", "/usr/local/bin"}
+)
+
 // Config is the fully merged fred configuration.
 type Config struct {
 	Providers      map[string]ProviderConfig `json:"providers"`
@@ -491,13 +505,15 @@ func (p *ProviderConfig) resolve(ctx context.Context) {
 		return
 	}
 	if len(p.APIKeyCommand) == 0 {
-		slog.Warn("no APIKeyCommand")
+		if !p.LocalOnly {
+			slog.Warn("no APIKeyCommand")
+		}
 		return
 	}
 	if b, err := exec.CommandContext(ctx, p.APIKeyCommand[0], p.APIKeyCommand[1:]...).Output(); err != nil {
 		slog.Error("run", "cmd", p.APIKeyCommand, "error", err)
 	} else if b = bytes.TrimSpace(b); len(b) == 0 {
-		slog.Warn("empty")
+		slog.Debug("empty")
 	} else {
 		p.APIKey = string(bytes.TrimSpace(b))
 	}
@@ -521,21 +537,17 @@ func resolve(ctx context.Context, cfg *Config, cwd, providerName string) (*Resol
 	}
 
 	home, _ := os.UserHomeDir()
-	read := cfg.Sandbox.ReadRoots
+	read := append(append([]string(nil), GoRuntimeDirs...), cfg.Sandbox.ReadRoots...)
 	if len(read) == 0 {
 		read = []string{"."}
 	}
-	write := cfg.Sandbox.WriteRoots
+	write := append(append([]string(nil), GoCacheDirs...), cfg.Sandbox.WriteRoots...)
 	if len(write) == 0 {
 		write = []string{"."}
 	}
 
 	// Runtime directories that any sandboxed child needs to read.
-	runtime := []string{
-		"/etc", "/dev", "/proc", "/sys",
-		"/lib", "/lib64", "/usr/lib", "/usr/lib64",
-		"/usr/share",
-	}
+	runtime := append(append([]string(nil), RuntimeDirs...), GoRuntimeDirs...)
 	if home != "" {
 		runtime = append(runtime, home) // dotfiles, .gitconfig etc.
 	}
@@ -543,7 +555,7 @@ func resolve(ctx context.Context, cfg *Config, cwd, providerName string) (*Resol
 
 	// Exec roots: runtime exec directories plus everything on $PATH
 	// (resolved, because Landlock matches resolved paths).
-	exec := []string{"/bin", "/usr/bin", "/usr/sbin", "/sbin", "/usr/local/bin"}
+	exec := append([]string(nil), ExecDirs...)
 	exec = append(exec, cfg.Sandbox.ExecRoots...)
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
 		if dir == "" {
@@ -553,18 +565,6 @@ func resolve(ctx context.Context, cfg *Config, cwd, providerName string) (*Resol
 		if r, err := filepath.EvalSymlinks(dir); err == nil {
 			exec = append(exec, r)
 		}
-	}
-
-	// NixOS (and nix-based systems) keep every package binary and library
-	// under /nix/store, reached through symlinks from the PATH directories.
-	// Landlock resolves a path to its target inode before the permission
-	// check, so granting the symlink-source directory alone is not enough:
-	// the store root itself must be granted. Read covers the dynamic linker
-	// and shared libraries; exec covers the binaries. This is a no-op on
-	// systems without a Nix store.
-	if fi, err := os.Stat("/nix/store"); err == nil && fi.IsDir() {
-		exec = append(exec, "/nix/store")
-		runtime = append(runtime, "/nix/store")
 	}
 
 	// Skill directories: explicit dirs win; otherwise the project and user dirs.
@@ -581,11 +581,6 @@ func resolve(ctx context.Context, cfg *Config, cwd, providerName string) (*Resol
 		a, err := abs(p)
 		if err != nil {
 			return err
-		}
-		for _, e := range *dst {
-			if e == a {
-				return nil
-			}
 		}
 		*dst = append(*dst, a)
 		return nil
@@ -617,11 +612,11 @@ func resolve(ctx context.Context, cfg *Config, cwd, providerName string) (*Resol
 		}
 	}
 
-	bt, err := time.ParseDuration(cfg.Bash.Timeout)
+	bt, err := ParseDuration(cfg.Bash.Timeout)
 	if err != nil {
-		return nil, fmt.Errorf("config: bash.timeout: %v", err)
+		return nil, fmt.Errorf("config: bash.timeout: %w", err)
 	}
-	wt, err := time.ParseDuration(cfg.Web.FetchTimeout)
+	wt, err := ParseDuration(cfg.Web.FetchTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("config: web.fetch_timeout: %v", err)
 	}
@@ -803,4 +798,15 @@ func providerPort(base string) (uint16, bool) {
 		return 0, false
 	}
 	return uint16(port), true
+}
+
+func ParseDuration(s string) (time.Duration, error) {
+	if bt, err := time.ParseDuration(s); err == nil {
+		return bt, nil
+	}
+	if u, err := strconv.ParseUint(s, 10, 32); err != nil {
+		return 0, fmt.Errorf("parse %s as duration: %w", s, err)
+	} else {
+		return time.Duration(u) * time.Second, nil
+	}
 }

@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"strings"
@@ -308,8 +309,7 @@ func (r *Runner) FilePolicy(write bool) Policy {
 
 // BashPolicy is the policy for the bash tool: exec roots (exec+read), read
 // roots, and write roots. No network. The write surface is the write roots
-// (the project) only; /tmp is deliberately NOT writable by default, so a
-// command cannot plant files outside the project. Widen it via
+// (the project) only; Widen it via
 // sandbox.write_roots if a tool genuinely needs it.
 // The child also grants /dev/null as a file-level exception, so ordinary
 // tools that redirect to it keep working without granting all of /dev.

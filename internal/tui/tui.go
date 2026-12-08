@@ -446,7 +446,7 @@ func (u *UI) banner() {
 	fmt.Fprintf(u.out, "  provider    : %s / %s%s\n", res.ProviderName, prov.Kind, local)
 	if prov.BaseURL != "" {
 		fmt.Fprintf(u.out, "               %s[%s] [source: %s]\n",
-			prov.BaseURL, prov.APIKey, res.ProviderSource)
+			prov.BaseURL, fmt.Sprintf("***%d***", len(prov.APIKey)), res.ProviderSource)
 	}
 	fmt.Fprintf(u.out, "  model       : %s\n", prov.Model)
 	fmt.Fprintf(u.out, "  session     : %s\n", u.agent.Session().ID)

@@ -74,7 +74,7 @@ unparseable answers come back as data (status + body), never as a tool error.
   stdout/stderr sections). An unresolvable inner command is exit 127 — data.
 - The write surface is `write_roots` only, plus a file-level grant for
   `/dev/null` (git and other tools require it); the rest of `/dev` stays
-  read-only. `/tmp` is **not** granted by default.
+  read-only.
 - Env: only `KEY=VALUE` overrides listed in the tool input are validated and
   passed through; a relative working `dir` is validated against the roots.
 - `context.WithTimeout` (default 120s) kills the child on expiry; captured

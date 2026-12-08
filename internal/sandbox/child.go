@@ -37,6 +37,8 @@ import (
 
 	"github.com/adrg/xdg"
 	"github.com/landlock-lsm/go-landlock/landlock"
+
+	"github.com/UNO-SOFT/fred/internal/config"
 )
 
 // landlockABI is the Landlock ABI level the child enforces. V4 = file
@@ -58,22 +60,13 @@ func RunMaster(ctx context.Context, p Policy) error {
 		return fmt.Errorf("cannot determine working directory: %w", err)
 	}
 
-	// Build all file rules first; adding network rules is the last step so
-	// nothing can need a connection after Landlock has been applied.
-	var rules []landlock.Rule
 	u, err := user.Current()
 	if err != nil {
 		return err
 	}
-	p.RODirs = append(p.RODirs, u.HomeDir,
-		"/proc",
-		"/etc/profiles",
-		"/bin", "/usr/bin", "/usr/sbin", "/sbin", "/usr/local/bin",
-		"/nix/store", "/nix/var",
-		xdg.ConfigHome, xdg.Home,
-	)
+	p.RODirs = append(append(p.RODirs, config.RuntimeDirs...),
+		u.HomeDir, xdg.ConfigHome, xdg.Home)
 	p.RWDirs = append(p.RWDirs,
-		"/dev", // /dev/null
 		os.TempDir(),
 		xdg.BinHome, xdg.CacheHome, xdg.DataHome, xdg.RuntimeDir, xdg.StateHome,
 	)
@@ -81,37 +74,35 @@ func RunMaster(ctx context.Context, p Policy) error {
 		p.RWDirs = append(p.RWDirs, cwd)
 	}
 
+	p.RWFiles = append(p.RWFiles, "/dev/null")
+
 	b, _ := exec.CommandContext(ctx, "go", "env").Output()
 	for line := range bytes.SplitSeq(b, []byte("\n")) {
 		if k, v, ok := bytes.Cut(line, []byte("=")); ok && len(k) != 0 && len(v) != 0 {
-			if v = bytes.TrimSpace(v); len(v) == 0 {
+			v = bytes.TrimSpace(v)
+			if len(v) > 1 && (v[0] == '\'' || v[0] == '"') && v[len(v)-1] == v[0] {
+				v = v[1 : len(v)-1]
+			}
+			if len(v) == 0 {
 				continue
 			}
 			if bytes.HasSuffix(k, []byte("CACHE")) || bytes.Equal(k, []byte("GOBIN")) {
-				p.RWDirs = append(p.RWDirs, string(v))
+				config.GoCacheDirs = append(config.GoCacheDirs, string(v))
 			} else if bytes.Equal(k, []byte("GOPATH")) || bytes.Equal(k, []byte("GOTOOLDIR")) || bytes.Equal(k, []byte("GOROOT")) {
-				p.RODirs = append(p.RODirs, string(v))
+				config.GoRuntimeDirs = append(config.GoRuntimeDirs, string(v))
+			} else if bytes.Equal(b, []byte("GOENV")) {
+				config.GoRuntimeFiles = append(config.GoRuntimeFiles, string(v))
 			}
 		}
 	}
 
-	slices.Sort(p.RODirs)
-	rules = append(rules, landlock.RODirs(slices.Compact(p.RODirs)...).IgnoreIfMissing())
-	slices.Sort(p.RWDirs)
-	rules = append(rules, landlock.RWDirs(slices.Compact(p.RWDirs)...).IgnoreIfMissing())
+	p.RWDirs = append(p.RWDirs, config.GoCacheDirs...)
+	p.RODirs = append(p.RODirs, config.GoRuntimeDirs...)
+	p.ROFiles = append(p.ROFiles, config.GoRuntimeFiles...)
 
 	p.TCP = append(p.TCP, 443)
-	slices.Sort(p.TCP)
-	for _, port := range slices.Compact(p.TCP) {
-		if 0 <= port && port <= 65535 {
-			rules = append(rules, landlock.ConnectTCP(uint16(port)))
-		}
-	}
-	if false {
-		rules = append(rules, landlock.ConnectSendUDP(443), landlock.ConnectSendUDP(53))
-	}
-	slog.Debug("RunMaster", "rules", rules)
-	return landlockABI.Restrict(rules...)
+
+	return p.Apply()
 }
 
 // RunChild runs the sandboxed child for one tool call. It is called by
@@ -128,7 +119,7 @@ func RunChild() int {
 		return fail(2, fmt.Sprintf("parse sandbox spec: %v", err))
 	}
 
-	if err := applyLandlock(sp.Policy); err != nil {
+	if err := sp.Policy.Apply(); err != nil {
 		return fail(3, fmt.Sprintf("landlock enforcement failed (fail-closed, refusing to run unsandboxed): %v", err))
 	}
 
@@ -150,36 +141,40 @@ func fail(code int, msg string) int {
 	return code
 }
 
-// applyLandlock enforces the policy on this process, all threads. It is
+// Apply enforces the policy on this process, all threads. It is
 // strict (not best-effort): if the kernel cannot honor the requested
 // access rights, it returns an error and the caller refuses to run.
 // Paths that do not exist are skipped (IgnoreIfMissing) so a missing
 // optional directory cannot break the call; every path that does exist is
 // still strictly enforced.
-func applyLandlock(p Policy) error {
+func (p Policy) Apply() error {
 	var rules []landlock.Rule
 	// /dev/null is opened for writing by programs such as git and the Go
 	// toolchain. Grant just this file; making all of /dev writable would
 	// expose unrelated devices. Keep it separate from directory rules so
 	// it applies to every exec policy, independently of its other roots.
 	if len(p.RODirs) > 0 || len(p.RWDirs) > 0 || len(p.ROFiles) > 0 || len(p.RWFiles) > 0 {
-		rules = append(rules, landlock.RWFiles("/dev/null").IgnoreIfMissing())
+		p.RWFiles = append(p.RWFiles, "/dev/null")
+		p.RWDirs = append(p.RWDirs, "/tmp", os.TempDir())
 	}
-	if len(p.RODirs) > 0 {
-		rules = append(rules, landlock.RODirs(p.RODirs...).IgnoreIfMissing())
-	}
-	if len(p.ROFiles) > 0 {
-		rules = append(rules, landlock.ROFiles(p.ROFiles...).IgnoreIfMissing())
-	}
-	if len(p.RWFiles) > 0 {
-		rules = append(rules, landlock.RWFiles(p.RWFiles...).IgnoreIfMissing())
-	}
-	if len(p.RWDirs) > 0 {
-		rules = append(rules, landlock.RWDirs(p.RWDirs...).IgnoreIfMissing())
-	}
-	for _, port := range p.TCP {
+	slices.Sort(p.RODirs)
+	rules = append(rules, landlock.RODirs(slices.Compact(p.RODirs)...).IgnoreIfMissing())
+	slices.Sort(p.RWFiles)
+	rules = append(rules, landlock.RWFiles(slices.Compact(p.RWFiles)...).IgnoreIfMissing())
+	slices.Sort(p.ROFiles)
+	rules = append(rules, landlock.RWFiles(slices.Compact(p.ROFiles)...).IgnoreIfMissing())
+	slices.Sort(p.RWDirs)
+	rules = append(rules, landlock.RWDirs(slices.Compact(p.RWDirs)...).IgnoreIfMissing())
+
+	slices.Sort(p.TCP)
+	for _, port := range slices.Compact(p.TCP) {
 		rules = append(rules, landlock.ConnectTCP(uint16(port)))
 	}
+	if false {
+		rules = append(rules, landlock.ConnectSendUDP(443), landlock.ConnectSendUDP(53))
+	}
+	slog.Debug("Policy.Apply", "rules", rules)
+
 	return landlockABI.Restrict(rules...)
 }
 
@@ -544,7 +539,7 @@ func runHTTP(op HTTPOp) int {
 
 	timeout := 30 * time.Second
 	if op.Timeout != "" {
-		if timeout, err = time.ParseDuration(op.Timeout); err != nil {
+		if timeout, err = config.ParseDuration(op.Timeout); err != nil {
 			return fail(1, fmt.Sprintf("http: invalid timeout %q: %v", op.Timeout, err))
 		}
 	}
