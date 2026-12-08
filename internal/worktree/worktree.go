@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -133,11 +134,16 @@ func Setup(ctx context.Context, repoCwd, sessionID, baseDir string) (*config.Wor
 	}
 
 	branch := BranchPrefix + sessionID
+	// TODO[tgulacsi]: parse "git worktree --porcelain list" and skip this if branch already is a worktree
 	if _, err := git(ctx, root, "worktree", "add", "-b", branch, path, "HEAD"); err != nil {
 		// A leftover branch (e.g. after removing the directory by hand) is
 		// still usable; attach to it instead of failing.
 		if _, err2 := git(ctx, root, "worktree", "add", path, branch); err2 != nil {
-			return nil, err
+			if strings.Contains(err2.Error(), " already used by worktree ") {
+				slog.Warn("worktree add", "error", err2, "path", path, "branch", branch, "root", root, "session,", sessionID)
+			} else {
+				return nil, errors.Join(err, err2)
+			}
 		}
 	}
 
