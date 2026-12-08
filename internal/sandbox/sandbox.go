@@ -22,7 +22,6 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
-	"log/slog"
 	"os"
 	"os/exec"
 	"strings"
