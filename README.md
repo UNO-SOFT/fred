@@ -253,11 +253,19 @@ sessions cannot overwrite each other's work. Project memory stays with the
 main checkout and is shared by all its worktrees.
 
 The worktree is left in place when fred exits. Merging and removing it is
-deliberately left to you:
+deliberately left to you, either by hand:
 
 ```sh
 git -C <main> merge fred/<session-id>
 git -C <main> worktree remove <worktree-path>
+```
+
+or with fred's git subcommands, run from the main checkout:
+
+```sh
+fred git merge <session-id>   # merge fred/<session-id> into the current branch
+fred git prune                # remove worktrees and branches that are merged
+                              # or carry no commits (dirty ones are kept)
 ```
 
 `/worktree` prints these paths and commands. Resuming a session

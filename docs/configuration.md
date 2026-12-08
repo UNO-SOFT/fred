@@ -165,8 +165,9 @@ When enabled (or with `--worktree`), fred creates a worktree on branch
 the whole session there. Tools and file paths are isolated from the main
 checkout, so parallel sessions cannot collide. Project memory
 (`<cwd>/.fred/memory.json`) stays with the main checkout. fred never merges
-or removes the worktree; `/worktree` prints the paths and the merge/remove
-commands.
+or removes the worktree on its own; `/worktree` prints the paths and the
+merge/remove commands, and `fred git merge <session-id>` / `fred git prune`
+do the merge and the cleanup for you.
 
 ## `[memory]`
 
